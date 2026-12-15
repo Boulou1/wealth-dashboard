@@ -583,9 +583,12 @@ function heldAssets() {   // assets with an open position
   for (const a in net) if (net[a] > EPS) set.add(a);
   return [...set];
 }
+// Un prix manuel est saisi dans la devise de cotation de l'actif (STATE.manualCcy, USD par défaut). Un prix en euros est
+// converti au taux du jour : sinon un actif coté en EUR resterait figé au taux de change du jour de la saisie.
+const manualUSD = a => STATE.manualPrices[a] * ((STATE.manualCcy || {})[a] === "EUR" ? FX() : 1);
 function buildPriceMap() {
   const map = {};
-  for (const a in STATE.manualPrices) map[a] = { price: STATE.manualPrices[a], status: "manual" };
+  for (const a in STATE.manualPrices) map[a] = { price: manualUSD(a), status: "manual" };
   for (const a in STATE.livePrices) {
     const lp = STATE.livePrices[a];
     map[a] = { price: lp.price * multFor(a), status: "live", changePct: lp.changePct, prevClose: lp.prevClose, ts: lp.ts };
@@ -593,7 +596,7 @@ function buildPriceMap() {
   // manual-source assets always use manual price (never overwritten by stale live)
   for (const a in ASSET_META) {
     if (metaFor(a).src === "manual" && STATE.manualPrices[a] != null)
-      map[a] = { price: STATE.manualPrices[a], status: "manual" };
+      map[a] = { price: manualUSD(a), status: "manual" };
   }
   return map;
 }
@@ -738,6 +741,7 @@ function render() {
   renderCash(P);
   renderSavings();
   renderWallets();
+  renderLoans();
   renderAllocation(P);
   renderWatchlist(P);
   renderSparkline();
@@ -755,8 +759,9 @@ function renderKPIs(P) {
   const cashUSD = totalCashUSD();
   const ST = savingsTotals(), WT = walletTotals(), I = interestTotals();
   const savUSD = ST.usd, walUSD = WT.usd;
-  const totalValue = t.mv + cashUSD + savUSD + walUSD;
-  LIVE_TOTAL = totalValue;
+  const debtUSD = loansTotalUSD();
+  const totalValue = t.mv + cashUSD + savUSD + walUSD - debtUSD;       // patrimoine net : les prêts sont déduits
+  LIVE_TOTAL = totalValue + debtUSD;                                   // poids de la watchlist : rapportés aux actifs
   const walPnl = WT.hasPnl ? WT.pnl : 0;
   const totalPL = t.upl + t.realizedAll + walPnl;
   const dayPct = (t.mv - t.day) ? t.day / (t.mv - t.day) : 0;
@@ -765,7 +770,7 @@ function renderKPIs(P) {
   const pnlView = VIEW.chartMode === "pnl", ru = t.upl + t.realizedAll;
   $("#heroCard").innerHTML = `
     <div class="seg seg-mini hv-mode" id="chartMode">
-      <button data-mode="value" class="${pnlView ? "" : "active"}">Total value</button>
+      <button data-mode="value" class="${pnlView ? "" : "active"}">Net worth</button>
       <button data-mode="pnl" class="${pnlView ? "active" : ""}">Total P&amp;L</button>
     </div>` + (pnlView ? `
     <div class="hv-val ${cls(ru)}">${money(ru, { sign: true })}</div>
@@ -778,6 +783,7 @@ function renderKPIs(P) {
     <div class="hv-chg num">
       ${t.day ? `<span class="${cls(t.day)}">${money(t.day, { sign: true })} (${pct(dayPct)})<span class="k">today</span></span>` : `<span class="muted">No live move yet</span>`}
       <span class="${cls(totalPL)}">${money(totalPL, { sign: true })}<span class="k">all-time P&amp;L</span></span>
+      ${debtUSD > 0.5 ? `<span class="muted hv-note">after ${money(debtUSD)} of loans</span>` : ""}
     </div>`);
   $$("#chartMode button").forEach(b => b.onclick = () => {
     VIEW.chartMode = b.dataset.mode;
@@ -801,6 +807,8 @@ function renderKPIs(P) {
   const SY = stakingRows(), sy = SY.reduce((a, r) => a + r.yieldUSD, 0);
   if (SY.length) kpi("Staking yield", `<span class="${cls(sy)}">${money(sy, { sign: true })}</span>`,
     SY.map(r => `${r.asset} ${((r.ratioNow / r.ratioEntry - 1) * 100).toFixed(2)}%`).join(" · "));
+  if (debtUSD > 0.5) { const LR = loanRows().filter(r => r.balance > 0.005);
+    kpi("Loans", `<span class="neg">${money(-debtUSD)}</span>`, LR.map(r => `${moneyIn(Number(r.L.payment), r.L.ccy || "EUR", 2)}/mo at ${(Number(r.L.rate) * 100).toFixed(2)}%`).join(" · ")); }
   if (I.received || I.paid) kpi("Net interest", `<span class="${cls(I.net)}">${money(I.net, { sign: true })}</span>`,
     `<span class="pos">+${money(I.received)}</span> · <span class="neg">−${money(I.paid)}</span>`);
   const box = $("#stats");
@@ -1041,6 +1049,114 @@ function deleteSavings(i) {
   STATE.savings.splice(i, 1); saveState(); render(); toast("Account removed");
 }
 
+/* ============================ Loans ============================
+   {id, name, ccy, rate, payment, payDay, anchorDate, anchorBalance}. Le capital restant dû est projeté depuis un point
+   connu : à chaque échéance mensuelle, les intérêts du mois s'ajoutent puis la mensualité est retirée. Après un
+   remboursement anticipé, on corrige simplement le solde et sa date. Le total des prêts est déduit du patrimoine. */
+function loanProject(L, todayStr) {
+  const r = (Number(L.rate) || 0) / 12, pay = Number(L.payment) || 0, day = Math.min(28, Math.max(1, Number(L.payDay) || 1));
+  const anchor = new Date((L.anchorDate || todayStr) + "T00:00:00Z"), today = new Date(todayStr + "T00:00:00Z");
+  let bal = Number(L.anchorBalance) || 0, interest = 0;
+  let next = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth(), day));
+  if (next <= anchor) next = new Date(Date.UTC(anchor.getUTCFullYear(), anchor.getUTCMonth() + 1, day));
+  const step = () => { const i = bal * r; bal = Math.max(0, bal + i - pay); return i; };
+  while (next <= today && bal > 0.005 && pay > 0) { interest += step(); next = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, day)); }
+  const balance = bal;
+  let left = 0, costLeft = 0;                                         // échéances restantes si le plan est suivi jusqu'au bout
+  while (bal > 0.005 && pay > bal * r && left < 1200) { costLeft += step(); left++; }
+  const active = balance > 0.005 && pay > 0;
+  const last = active && left ? new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + left - 1, day)) : null;
+  return { balance, interestPaid: interest, next: active ? next.toISOString().slice(0, 10) : null, left, costLeft, last: last ? last.toISOString().slice(0, 10) : null };
+}
+function loanRows() {
+  const today = new Date().toISOString().slice(0, 10);
+  return (STATE.loans || []).map(L => ({ L, ...loanProject(L, today) }));
+}
+const loansTotalUSD = () => loanRows().reduce((s, r) => s + ccyToUSD(r.balance, r.L.ccy || "EUR"), 0);
+function renderLoans() {
+  const box = $("#loansPanel"); if (!box) return;
+  const rows = loanRows();
+  const dShort = d => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  if (!rows.length) {
+    box.innerHTML = `<div class="panel-head"><h2>Loans</h2><button class="btn primary" id="loanAdd">＋ Add loan</button></div>
+      <div class="muted" style="font-size:.85rem;padding:6px 0">No loan tracked. A loan you add here is deducted from your net worth.</div>`;
+    $("#loanAdd", box).onclick = () => loanModal();
+    return;
+  }
+  const cards = rows.map((r, i) => {
+    const L = r.L, ccy = L.ccy || "EUR";
+    return `<div class="sav-card">
+      <div class="sav-top"><span class="sav-name">${L.name}</span><span class="sav-rate">${(Number(L.rate) * 100).toFixed(2)}%</span></div>
+      <div class="sav-val num neg">${moneyIn(-r.balance, ccy, 2)}</div>
+      <div class="sav-meta">
+        ${r.next ? `<span>${moneyIn(Number(L.payment), ccy, 2)} a month, next on ${dShort(r.next)}</span>` : `<span class="pos">Paid off</span>`}
+        ${r.left ? `<span class="muted">${r.left} payment${r.left > 1 ? "s" : ""} left, paid off on ${dShort(r.last)}</span>` : ""}
+        ${r.costLeft > 0.005 ? `<span class="muted">${moneyIn(r.costLeft, ccy, 2)} of interest still to pay if you follow the schedule</span>` : ""}
+        ${r.interestPaid > 0.005 ? `<span class="muted">${moneyIn(r.interestPaid, ccy, 2)} of interest paid since ${dShort(L.anchorDate)}</span>` : ""}
+      </div>
+      <div class="sav-actions">
+        <button class="btn tiny" data-loanedit="${i}">Edit</button>
+        <button class="btn tiny" data-loandel="${i}">Delete</button>
+      </div>
+    </div>`;
+  }).join("");
+  box.innerHTML = `<div class="panel-head"><h2>Loans <span class="tag">${money(-loansTotalUSD())}</span></h2>
+      <button class="btn primary" id="loanAdd">＋ Add loan</button></div>
+    <div class="sav-grid">${cards}</div>
+    <div class="muted" style="font-size:.78rem;margin-top:12px">
+      The amount owed follows the repayment schedule on its own and is deducted from your net worth.
+      After an early repayment, edit the loan and enter the new amount owed.
+    </div>`;
+  $("#loanAdd", box).onclick = () => loanModal();
+}
+function loanModal(editIdx = null) {
+  const today = new Date().toISOString().slice(0, 10);
+  const L = editIdx != null ? STATE.loans[editIdx] : { name: "", ccy: "EUR", rate: 0.05, payment: 0, payDay: 1, anchorDate: today, anchorBalance: 0 };
+  const m = el("div", "modal");
+  m.innerHTML = `<h3>${editIdx != null ? "Edit" : "Add"} loan <button class="x">&times;</button></h3>
+    <div class="form-grid">
+      <div class="field"><label>Name</label><input id="l_name" value="${(L.name || "").replace(/"/g, "&quot;")}" placeholder="Personal loan, car loan…"></div>
+      <div class="field"><label>Currency</label><select id="l_ccy">${["EUR", "USD"].map(c => `<option${c === (L.ccy || "EUR") ? " selected" : ""}>${c}</option>`).join("")}</select></div>
+      <div class="field"><label>Interest rate (% per year)</label><input id="l_rate" type="number" step="any" value="${+(Number(L.rate) * 100).toFixed(4)}"></div>
+      <div class="field"><label>Monthly payment</label><input id="l_pay" type="number" step="any" value="${Number(L.payment) || 0}"></div>
+      <div class="field"><label>Amount still owed</label><input id="l_bal" type="number" step="any" value="${Number(L.anchorBalance) || 0}"></div>
+      <div class="field"><label>Owed as of date</label><input id="l_date" type="date" value="${L.anchorDate || today}"></div>
+      <div class="field full"><label>Payment day of the month (1 to 28)</label><input id="l_day" type="number" min="1" max="28" step="1" value="${Number(L.payDay) || 1}">
+        <div class="hint">Use the nominal rate, not the APR. After an early repayment, enter the new amount owed and today's date.</div></div>
+      <div class="computed full"><span class="muted">Owed today</span><span id="l_proj" class="num">—</span></div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="l_cancel">Cancel</button>
+      <button class="btn primary" id="l_ok">${editIdx != null ? "Save changes" : "Add loan"}</button>
+    </div>`;
+  const back = openModal(m); const close = () => back.remove();
+  m.querySelector(".x").onclick = close; $("#l_cancel", m).onclick = close;
+  const read = () => ({
+    id: L.id || uid(), name: $("#l_name", m).value.trim() || "Loan", ccy: $("#l_ccy", m).value,
+    rate: (parseFloat($("#l_rate", m).value) || 0) / 100, payment: parseFloat($("#l_pay", m).value) || 0,
+    payDay: Math.min(28, Math.max(1, parseInt($("#l_day", m).value, 10) || 1)),
+    anchorDate: $("#l_date", m).value || today, anchorBalance: parseFloat($("#l_bal", m).value) || 0,
+    ...(L.note ? { note: L.note } : {}),
+  });
+  const preview = () => {
+    const x = read(), r = loanProject(x, today);
+    $("#l_proj", m).textContent = `${moneyIn(r.balance, x.ccy, 2)}${r.left ? `  (${r.left} payments left)` : x.payment > 0 && r.balance > 0.005 ? "  (payment too low to repay it)" : ""}`;
+  };
+  ["l_ccy", "l_rate", "l_pay", "l_bal", "l_date", "l_day"].forEach(id => { $("#" + id, m).oninput = preview; $("#" + id, m).onchange = preview; });
+  preview();
+  $("#l_ok", m).onclick = () => {
+    const x = read();
+    STATE.loans = STATE.loans || [];
+    if (editIdx != null) STATE.loans[editIdx] = x; else STATE.loans.push(x);
+    saveState(); render(); close(); toast(editIdx != null ? "Loan updated" : "Loan added");
+  };
+}
+function deleteLoan(i) {
+  const L = (STATE.loans || [])[i]; if (!L) return;
+  if (!confirm(`Delete loan "${L.name}"? It will no longer be deducted from your net worth.`)) return;
+  STATE.loans.splice(i, 1); saveState(); render(); toast("Loan removed");
+}
+
 /* ============================ Cash panel ============================ */
 function renderCash(P) {
   const box = $("#cashPanel");
@@ -1086,6 +1202,7 @@ function renderAllocation(P) {
   const ST = savingsTotals(), WT = walletTotals();
   const sav = Math.max(ST.usd, 0), wal = Math.max(WT.usd, 0);
   const tot = stk + cry + cash + sav + wal;
+  const debt = loansTotalUSD(), nLoans = loanRows().filter(r => r.balance > 0.005).length;
   const box = $("#donut");
   if (!tot) { box.innerHTML = `<div class="empty">Nothing to show yet — add a trade or some cash.</div>`; return; }
 
@@ -1108,7 +1225,9 @@ function renderAllocation(P) {
     ${segs.map(s => `<div class="al-row"><span class="sw" style="background:${s.color}"></span>
       <span class="nm"><b>${s.nm}</b><small>${s.sub}</small></span>
       <span class="pc num">${w(s.v)}</span><span class="amt num">${money(s.v)}</span></div>`).join("")}
-    <div class="al-row al-tot"><span></span><span class="nm"><b>Total</b></span><span></span><span class="amt num">${money(tot)}</span></div>`;
+    <div class="al-row al-tot"><span></span><span class="nm"><b>${debt > 0.5 ? "Total assets" : "Total"}</b></span><span></span><span class="amt num">${money(tot)}</span></div>
+    ${debt > 0.5 ? `<div class="al-row"><span class="sw" style="background:var(--neg)"></span><span class="nm"><b>Loans</b><small>${nLoans} loan${nLoans === 1 ? "" : "s"}, deducted</small></span><span></span><span class="amt num neg">${money(-debt)}</span></div>
+    <div class="al-row al-tot"><span></span><span class="nm"><b>Net worth</b></span><span></span><span class="amt num">${money(tot - debt)}</span></div>` : ""}`;
 }
 
 /* ============================ Watchlist (colonne latérale) ============================ */
@@ -1136,7 +1255,7 @@ function renderWatchlist(P) {
 }
 
 /* ============================ Onglets ============================ */
-const TABS = ["positions", "realized", "trades", "cash", "savings", "wallets"];
+const TABS = ["positions", "realized", "trades", "cash", "savings", "wallets", "loans"];
 function setTab(name) {
   if (!TABS.includes(name)) name = "positions";
   VIEW.tab = name;
@@ -1150,14 +1269,16 @@ function renderTabCounts(P) {
     cash: money(totalCashUSD()),
     savings: (STATE.savings || []).length ? money(savingsTotals().usd) : "",
     wallets: (STATE.wallets || []).length ? money(walletTotals().usd) : "",
+    loans: (STATE.loans || []).length ? money(-loansTotalUSD()) : "",
   };
   $$(".tab-n").forEach(s => { s.textContent = n[s.dataset.n] ?? ""; });
 }
 
-/* Record today's true net worth (assets + cash + savings + wallets) once per day.
+/* Record today's true net worth (assets + cash + savings + wallets - loans) once per day.
    Intraday re-renders overwrite the same point, so the last read of the day wins. */
 function recordSnapshot(P) {
-  const total = P.totals.mv + totalCashUSD() + savingsTotals().usd + walletTotals().usd;
+  const debt = loansTotalUSD();
+  const total = P.totals.mv + totalCashUSD() + savingsTotals().usd + walletTotals().usd - debt;
   if (!(total > 0)) return;
   // Pas de point tant que la valorisation est incomplète (prix pas encore chargés, CoinGecko/Finnhub en échec,
   // wallet compté sans lecture) : un point à moitié vide fait plonger la courbe (ex. 07/11/2026, crypto = 0).
@@ -1166,7 +1287,7 @@ function recordSnapshot(P) {
   const today = new Date().toISOString().slice(0, 10);
   STATE.snapshots = STATE.snapshots || [];
   const rec = { date: today, navUSD: total, stocks: P.byClass.stock.mv, crypto: P.byClass.crypto.mv,
-    cash: totalCashUSD(), savings: savingsTotals().usd, wallets: walletTotals().usd, auto: true };
+    cash: totalCashUSD(), savings: savingsTotals().usd, wallets: walletTotals().usd, ...(debt > 0.5 ? { debt: -debt } : {}), auto: true };
   const i = STATE.snapshots.findIndex(x => x.date === today);
   if (i >= 0) {
     if (Math.abs((STATE.snapshots[i].navUSD || 0) - total) > 1) { STATE.snapshots[i] = { ...STATE.snapshots[i], ...rec }; saveLocal(); SNAP_DIRTY = true; }
@@ -2402,10 +2523,11 @@ function settingsModal() {
       </div>`).join("")}` : ""}
 
     ${manualAssets.length ? `<div class="settings-row"><div class="info"><div class="t" style="margin-top:14px">Manual prices</div>
-      <div class="d">Assets without an automatic feed (e.g. private equity). Set the current price per unit (USD).</div></div></div>
+      <div class="d">Assets without an automatic feed (e.g. private equity). Set the current price per unit, in the currency the asset is quoted in. A price in euros follows the EUR/USD rate on its own.</div></div></div>
       ${manualAssets.map(a => `<div class="field full" style="display:flex;gap:10px;align-items:center">
         <label style="flex:1;margin:0;text-transform:none;font-size:.85rem;color:var(--text)">${a}</label>
-        <input data-mp="${a.replace(/"/g, "&quot;")}" type="number" step="any" style="width:150px" value="${STATE.manualPrices[a] ?? ""}">
+        <select data-mpccy="${a.replace(/"/g, "&quot;")}" style="width:78px">${["USD", "EUR"].map(c => `<option${c === ((STATE.manualCcy || {})[a] || "USD") ? " selected" : ""}>${c}</option>`).join("")}</select>
+        <input data-mp="${a.replace(/"/g, "&quot;")}" type="number" step="any" style="width:130px" value="${STATE.manualPrices[a] ?? ""}">
       </div>`).join("")}` : ""}
 
     <div class="settings-row"><div class="info"><div class="t" style="margin-top:14px">Backup to private GitHub</div>
@@ -2451,6 +2573,8 @@ function settingsModal() {
       const a = inp.getAttribute("data-mp"); const v = parseFloat(inp.value);
       if (!isNaN(v)) STATE.manualPrices[a] = v;
     });
+    STATE.manualCcy = STATE.manualCcy || {};
+    $$("[data-mpccy]", m).forEach(sel => { STATE.manualCcy[sel.getAttribute("data-mpccy")] = sel.value; });
     STATE.settings.multipliers = STATE.settings.multipliers || {};
     $$("[data-mult]", m).forEach(inp => {
       const a = inp.getAttribute("data-mult"); const v = parseFloat(inp.value);
@@ -2517,7 +2641,8 @@ function importData(file, done) {
       if (Array.isArray(d.wallets)) STATE.wallets = d.wallets;
       if (d.execRefs) STATE.execRefs = d.execRefs;
       if (d.assetMeta) STATE.assetMeta = d.assetMeta;
-      if (d.manualPrices) STATE.manualPrices = d.manualPrices;
+      if (d.manualPrices) { STATE.manualPrices = d.manualPrices; STATE.manualCcy = d.manualCcy || {}; }
+      if (Array.isArray(d.loans)) STATE.loans = d.loans;
       if (d.fxEURUSD) STATE.fxEURUSD = d.fxEURUSD;
       if (d.spending) STATE.spending = d.spending;
       saveState(); render(); if (done) done(); toast(`Imported ${d.trades.length} trades`);
@@ -2538,7 +2663,7 @@ function backupPayload() {   // full snapshot; token lives outside STATE so it i
   return { version: 1, exported: new Date().toISOString(), trades: STATE.trades, snapshots: STATE.snapshots,
     cash: STATE.cash, interest: STATE.interest, savings: STATE.savings, wallets: STATE.wallets, execRefs: STATE.execRefs, assetMeta: STATE.assetMeta, manualPrices: STATE.manualPrices,
     settings: { finnhubKey: STATE.settings.finnhubKey || "", multipliers: STATE.settings.multipliers || {} },
-    fxEURUSD: STATE.fxEURUSD, spending: STATE.spending };
+    fxEURUSD: STATE.fxEURUSD, spending: STATE.spending, manualCcy: STATE.manualCcy || {}, loans: STATE.loans || [] };
 }
 async function ghApi(method, path, body) { return ghApiIn(ghCfg().repo, method, path, body); }
 async function ghApiIn(repo, method, path, body) {   // same call, explicit repo (vault.json goes to the app repo)
@@ -2648,7 +2773,8 @@ async function ghRestore() {
     if (Array.isArray(j.wallets)) STATE.wallets = j.wallets;
     if (j.execRefs) STATE.execRefs = j.execRefs;
     if (j.assetMeta) STATE.assetMeta = j.assetMeta;
-    if (j.manualPrices) STATE.manualPrices = j.manualPrices;
+    if (j.manualPrices) { STATE.manualPrices = j.manualPrices; STATE.manualCcy = j.manualCcy || {}; }
+    if (Array.isArray(j.loans)) STATE.loans = j.loans;
     if (j.settings) { STATE.settings.finnhubKey = j.settings.finnhubKey || STATE.settings.finnhubKey; STATE.settings.multipliers = j.settings.multipliers || STATE.settings.multipliers; }
     if (j.fxEURUSD) STATE.fxEURUSD = j.fxEURUSD;
     if (j.spending) STATE.spending = j.spending;
@@ -2730,11 +2856,11 @@ function changePasscodeModal() {
 
 function printReport() {
   const map = buildPriceMap(), P = computePortfolio(map);
-  const totalValue = P.totals.mv + totalCashUSD() + savingsTotals().usd + walletTotals().usd;
+  const totalValue = P.totals.mv + totalCashUSD() + savingsTotals().usd + walletTotals().usd - loansTotalUSD();
   const el2 = $("#printHead");
   if (el2) el2.innerHTML = `<div class="ph-title">Wealth Report</div>
     <div class="ph-sub">${new Date().toLocaleString("en-GB", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}
-      &nbsp;·&nbsp; Total value <b>${money(totalValue)}</b> &nbsp;·&nbsp; ${VIEW.ccy}</div>`;
+      &nbsp;·&nbsp; Net worth <b>${money(totalValue)}</b> &nbsp;·&nbsp; ${VIEW.ccy}</div>`;
   window.print();
 }
 
@@ -2877,6 +3003,8 @@ function wireHeader() {
     const sd = e.target.closest("[data-savdel]"); if (sd) return deleteSavings(+sd.dataset.savdel);
     const we = e.target.closest("[data-waledit]"); if (we) return walletModal(+we.dataset.waledit);
     const wd = e.target.closest("[data-waldel]"); if (wd) return deleteWallet(+wd.dataset.waldel);
+    const le = e.target.closest("[data-loanedit]"); if (le) return loanModal(+le.dataset.loanedit);
+    const ld = e.target.closest("[data-loandel]"); if (ld) return deleteLoan(+ld.dataset.loandel);
   });
   // onglets du bas : le dernier ouvert est mémorisé sur cet appareil
   $$("#wealthTabs .tab-bar [data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
@@ -2896,6 +3024,8 @@ function boot() {
   STATE.settings = STATE.settings || { finnhubKey: "" };
   STATE.settings.multipliers = STATE.settings.multipliers || {};
   STATE.manualPrices = STATE.manualPrices || {};
+  STATE.manualCcy = STATE.manualCcy || {};
+  STATE.loans = STATE.loans || [];
   STATE.cash = STATE.cash || [];
   STATE.assetMeta = STATE.assetMeta || {};
   STATE.interest = STATE.interest || [];

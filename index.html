@@ -13,7 +13,7 @@
   <meta http-equiv="Expires" content="0">
   <title>Wealth</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232962ff'/><path d='M6 22l6-7 5 4 9-10' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-  <link rel="stylesheet" href="styles.css?v=53">
+  <link rel="stylesheet" href="styles.css?v=54">
 </head>
 <body>
 
@@ -93,6 +93,7 @@
             <button data-tab="cash" role="tab">Cash <span class="tab-n" data-n="cash"></span></button>
             <button data-tab="savings" role="tab">Savings <span class="tab-n" data-n="savings"></span></button>
             <button data-tab="wallets" role="tab">Wallets <span class="tab-n" data-n="wallets"></span></button>
+            <button data-tab="loans" role="tab">Loans <span class="tab-n" data-n="loans"></span></button>
           </div>
 
           <div class="tab-pane" data-pane="positions"><div id="holdings"></div></div>
@@ -133,6 +134,7 @@
           <div class="tab-pane" data-pane="cash"><section id="cashPanel"></section></div>
           <div class="tab-pane" data-pane="savings"><section id="savingsPanel"></section></div>
           <div class="tab-pane" data-pane="wallets"><section id="walletsPanel"></section></div>
+          <div class="tab-pane" data-pane="loans"><section id="loansPanel"></section></div>
         </section>
       </div>
       </div>
@@ -173,7 +175,7 @@
   </div>
 
   <script src="data.js"></script>
-  <script src="app.js?v=53"></script>
+  <script src="app.js?v=54"></script>
   <script>
     // inject header icons after app.js defines ICON
     window.addEventListener("DOMContentLoaded", () => {
