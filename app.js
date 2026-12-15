@@ -741,6 +741,7 @@ function render() {
   renderLog();
   renderTabCounts(P);
   refreshStatusText();
+  if (VIEW.page === "spending") renderSpending();
 }
 
 let LIVE_TOTAL = 0;   // valeur totale du dernier rendu (sert au poids de chaque ligne de la watchlist)
@@ -1135,8 +1136,8 @@ function setTab(name) {
   if (!TABS.includes(name)) name = "positions";
   VIEW.tab = name;
   try { localStorage.setItem("wealth_tab", name); } catch (e) {}
-  $$(".tab-bar [data-tab]").forEach(b => { const on = b.dataset.tab === name; b.classList.toggle("active", on); b.setAttribute("aria-selected", on); });
-  $$(".tab-pane").forEach(p => p.classList.toggle("active", p.dataset.pane === name));
+  $$("#wealthTabs .tab-bar [data-tab]").forEach(b => { const on = b.dataset.tab === name; b.classList.toggle("active", on); b.setAttribute("aria-selected", on); });
+  $$("#wealthTabs .tab-pane").forEach(p => p.classList.toggle("active", p.dataset.pane === name));
 }
 function renderTabCounts(P) {
   const n = {
@@ -1580,6 +1581,510 @@ function renderLog() {
   }).join("");
 }
 
+/* ============================ Spending (relevés de compte Revolut) ============================
+   Les transactions vivent dans STATE.spending (donc dans data.json, dépôt privé), jamais dans ce dépôt public.
+   Une ligne par transaction : "date|type|produit|libellé|montant net de frais|devise|C ou P (en attente)".
+   Chaque ligne reçoit une catégorie : tes corrections par marchand d'abord, puis les règles génériques ci-dessous.
+   Ce qui n'est pas une dépense (investissement, épargne, virements à soi, prêt) n'entre pas dans les totaux. */
+const SP_CATS = {
+  groceries:     { name: "Groceries",           color: "#22ab94", kind: "spend" },
+  restaurants:   { name: "Restaurants & bars",  color: "#ff9800", kind: "spend" },
+  transport:     { name: "Transport",           color: "#2962ff", kind: "spend" },
+  travel:        { name: "Travel",              color: "#00bcd4", kind: "spend" },
+  shopping:      { name: "Shopping",            color: "#e91e63", kind: "spend" },
+  subscriptions: { name: "Subscriptions",       color: "#ab47bc", kind: "spend" },
+  sport:         { name: "Sport",               color: "#8bc34a", kind: "spend" },
+  health:        { name: "Health",              color: "#ffca28", kind: "spend" },
+  entertainment: { name: "Going out & fun",     color: "#7e57c2", kind: "spend" },
+  personal:      { name: "Personal care",       color: "#f06292", kind: "spend" },
+  housing:       { name: "Housing & bills",     color: "#5c6bc0", kind: "spend" },
+  gifts:         { name: "Gifts & donations",   color: "#ff7043", kind: "spend" },
+  people:        { name: "Transfers to people", color: "#d4e157", kind: "spend" },
+  bigtransfer:   { name: "Large transfers (≥ €1,000)", color: "#c0ca33", kind: "spend" },
+  taxes:         { name: "Taxes",               color: "#a1887f", kind: "spend" },
+  cash:          { name: "Cash",                color: "#78909c", kind: "spend" },
+  fees:          { name: "Bank fees",           color: "#607d8b", kind: "spend" },
+  other:         { name: "Other",               color: "#9e9e9e", kind: "spend" },
+  reimburse:     { name: "Paid back to you",    color: "#4caf50", kind: "in" },
+  investing:     { name: "Investing",           color: "#5b8cff", kind: "out" },
+  savings:       { name: "Savings",             color: "#9c6ade", kind: "out" },
+  own:           { name: "Own transfers",       color: "#868b98", kind: "out" },
+  loan:          { name: "Loan",                color: "#868b98", kind: "out" },
+  neutral:       { name: "Holds & reversals",   color: "#5d6170", kind: "out" },
+};
+// règles génériques (libellé normalisé : minuscules, sans accents) ; l'ordre compte
+const SP_RULES = [
+  [/^trade republic|nexo|revolut digital assets|revolut x|^to investment account|^to robo portfolio|bitpanda|coinbase|binance|kraken|degiro|boursorama|bourse direct|yomoni|ramify/, "investing"],
+  [/instant access savings|flexible cash funds|savings vault|^to pocket|^from pocket/, "savings"],
+  [/^top-?up by|^top ?up$|apple pay top-?up|google pay top-?up/, "own"],
+  [/^on hold$|^release$|balance migration/, "neutral"],
+  [/finances publiques|dgfip|impots\.gouv|tresor public|antai|amende/, "taxes"],
+  [/uber eats|deliveroo|just eat|frichti|\bpret\b|starbucks|mcdonald|burger king|five guys|kfc|big mamma|sushi|pizza|brasser|bistro|restaurant|trattoria|osteria|pizzeria|creperie|cantine|ramen|kebab|tacos|\bpub\b|\bcafe\b|caffe|coffee|eataly|homerlobster|le pain quotidien|yann couvreur/, "restaurants"],
+  [/auchan|monoprix|monop'|carrefour|franprix|leclerc|intermarche|lidl|aldi|picard|naturalia|biocoop|bien epicerie|la vie claire|\bg20\b|casino|super u|hyper u|u express|boucherie|boulanger|fromager|primeur|grand frais|grande epicerie|boulenc|tesco|sainsbury|waitrose/, "groceries"],
+  [/\buber\b|\bbolt\b|\blime\b|cooltra|\bdott\b|\btier\b|ile-de-france mobilites|\bratp\b|navigo|transport for london|\bg7\b|heetch|taxi|free2move|getaround|zity|totalenergies|\bshell\b|esso|\bbp\b|\bavia\b|petrol|carburant|station u|parking|indigo|saemes|onepark|autoroute|sanef|aprr|peage|blablacar|velib/, "transport"],
+  [/sncf|ouigo|trainline|eurostar|eurotunnel|air france|easyjet|ryanair|transavia|vueling|lufthansa|\bklm\b|british airways|iberia|volotea|booking\.com|airbnb|expedia|\bhotel|hostel|abritel|europcar|\bsixt\b|hertz|\bavis\b|rental|club med/, "travel"],
+  [/netflix|canal\+|spotify|deezer|disney|prime video|amazon prime|youtube|^apple$|icloud|google one|google storage|chatgpt|openai|anthropic|^claude|1password|notion|dropbox|adobe|microsoft|dazn|bein|molotov|premium plan|metal plan/, "subscriptions"],
+  [/tennis|padel|le five|urban ?soccer|basic.?fit|fitness|neoness|cmg sports|keep cool|crossfit|anybuddy|climb|arkose|escalade|piscine|\bgolf|decathlon|intersport|go sport|classpass|gymlib/, "sport"],
+  [/pharmac|dental|dentaire|dentist|medical|medecin|doctolib|clinique|clinic|hopital|opticien|optical|kine|osteo|laboratoire|mutuelle/, "health"],
+  [/shotgun|fever|ticketmaster|digitick|see tickets|\bdice\b|cinema|\bugc\b|pathe|\bmk2\b|gaumont|puy du fou|disneyland|parc asterix|musee|museum|louvre|concert|theatre|bowling|escape|karaoke|betclic|winamax|unibet|\bpmu\b|\bfdj\b/, "entertainment"],
+  [/planity|coiffeur|coiffure|barber|barbier|\bspa\b|sephora|nocibe|yves rocher|marionnaud|occitane/, "personal"],
+  [/\bedf\b|engie|free mobile|freebox|\bsfr\b|orange|bouygues|\bsosh\b|loyer|assurance|\baxa\b|\bmaif\b|macif|matmut|luko|leocare|syndic|eau de paris|veolia/, "housing"],
+  [/association|fondation|diocese|paroisse|eglise|croix.rouge|unicef|millemercis|helloasso|leetchi|cagnotte|interflora|aquarelle|fleurs|florist/, "gifts"],
+  [/amazon|\bfnac\b|darty|ikea|\bzara\b|uniqlo|h&m|sezane|sebago|printemps|galeries lafayette|bon marche|vinted|leboncoin|\bnike\b|adidas|lacoste|ralph lauren|celio|kiabi|primark|zalando|asos|etsy|aliexpress|temu|shein|outdoor|\bmango\b|truffaut|la procure/, "shopping"],
+  [/card delivery fee|\bfrais\b/, "fees"],
+];
+const spNorm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+const spRowKey = r => r.slice(0, 5).join("|");                       // date|type|produit|libellé|montant
+const spRowPrefix = r => r.slice(0, 4).join("|");                    // sans le montant : retrouve un paiement en attente
+const SP = { cache: null, cacheLen: -1, cacheSig: "" };
+function spState() {
+  STATE.spending = STATE.spending || {};
+  const S = STATE.spending;
+  S.rows = S.rows || []; S.rules = S.rules || {}; S.me = S.me || []; S.hidden = S.hidden || ["bigtransfer"];
+  return S;
+}
+function spIsMe(desc) {
+  const n = spNorm(desc);
+  return spState().me.some(name => { const w = spNorm(name).split(" ").filter(Boolean); return w.length > 1 && w.every(x => n.includes(x)); });
+}
+function spCat(t) {
+  const S = spState(), key = spNorm(t.s);
+  if (S.rules[key]) return S.rules[key];
+  if (t.p && t.p !== "Current") return "savings";                     // poches d'épargne (Deposit…)
+  switch (t.t) {
+    case "LOAN": case "LOAN_PAYMENT": return "loan";
+    case "REVX_TRANSFER": return "investing";
+    case "ATM": return "cash";
+    case "Charge": case "Fee": return /plan/i.test(t.s) ? "subscriptions" : "fees";
+    case "Interest": return "savings";
+    case "Exchange":
+      if (/revolut digital assets|exchanged to (xau|xag|xpt|xpd|btc|eth)/.test(key)) return "investing";
+      return t.a > 0 ? "own" : "travel";                               // devises achetées pour un voyage
+  }
+  for (const [re, cat] of SP_RULES) if (re.test(key)) return cat;
+  if (spIsMe(t.s)) return "own";
+  // virement à une personne : au-delà de 1 000 €, catégorie à part (exclue par défaut, souvent pas une dépense courante)
+  if (t.t === "Transfer" || t.t === "Topup") return t.a < 0 ? (t.a <= -1000 ? "bigtransfer" : "people") : "reimburse";
+  return t.a > 0 && t.t !== "Card Refund" ? "reimburse" : "other";
+}
+// transactions enrichies (catégorie, montant en EUR, mois), recalculées seulement si les données ou les règles changent
+function spTx() {
+  const S = spState();
+  const sig = JSON.stringify(S.rules) + "|" + S.me.join(",") + "|" + FX();
+  if (SP.cache && SP.cacheLen === S.rows.length && SP.cacheSig === sig && SP.cacheFirst === S.rows[0] && SP.cacheLast === S.rows[S.rows.length - 1]) return SP.cache;
+  const out = [];
+  for (const line of S.rows) {
+    const r = line.split("|"); if (r.length < 7) continue;
+    const t = { d: r[0], t: r[1], p: r[2], s: r[3], a: parseFloat(r[4]) || 0, c: r[5], st: r[6], raw: line };
+    const eur = t.c === "EUR" ? t.a : t.c === "USD" ? t.a / FX() : null;
+    if (eur == null) continue;
+    t.eur = eur; t.cat = spCat(t); t.kind = (SP_CATS[t.cat] || SP_CATS.other).kind;
+    t.m = t.d.slice(0, 7); t.day = t.d.slice(0, 10); t.key = spNorm(t.s);
+    out.push(t);
+  }
+  Object.assign(SP, { cache: out, cacheLen: S.rows.length, cacheSig: sig, cacheFirst: S.rows[0], cacheLast: S.rows[S.rows.length - 1] });
+  return out;
+}
+
+/* ---- import d'un relevé CSV Revolut (lu dans le navigateur, rien n'est envoyé ailleurs que ta sauvegarde privée) ---- */
+function parseCSV(text) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(f); f = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += ch;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.length > 1);
+}
+function spImportCSV(text) {
+  const rows = parseCSV(String(text).replace(/^﻿/, ""));
+  if (!rows.length) throw new Error("empty file");
+  const h = rows[0].map(x => x.trim()), col = n => h.indexOf(n);
+  if (["Type", "Product", "Started Date", "Description", "Amount", "Fee", "Currency", "State"].some(n => col(n) < 0))
+    throw new Error("not a Revolut account statement (expected Type, Product, Started Date, Description, Amount…)");
+  const S = spState(), idx = new Map(S.rows.map((l, i) => [spRowKey(l.split("|")), i]));
+  const pend = new Map();                                              // paiements en attente, par date|type|produit|libellé
+  S.rows.forEach((l, i) => { if (l.endsWith("|P")) pend.set(spRowPrefix(l.split("|")), i); });
+  let added = 0, updated = 0, removed = 0;
+  const drop = new Set();
+  for (const r of rows.slice(1)) {
+    const d = (r[col("Started Date")] || "").trim(), type = r[col("Type")], state = r[col("State")];
+    if (!d) continue;
+    const parts = [d, type, r[col("Product")] || "Current", (r[col("Description")] || "").replace(/\|/g, "/").trim()];
+    const pre = parts.join("|");
+    if (state === "REVERTED" || state === "DECLINED" || state === "FAILED" || type === "TEMP_BLOCK") {
+      if (pend.has(pre)) { drop.add(pend.get(pre)); pend.delete(pre); }   // paiement en attente finalement annulé
+      continue;
+    }
+    const amt = Math.round(((parseFloat(r[col("Amount")]) || 0) - (parseFloat(r[col("Fee")]) || 0)) * 100) / 100;
+    const line = [...parts, amt, r[col("Currency")] || "EUR", state === "PENDING" ? "P" : "C"].join("|");
+    const k = pre + "|" + amt;
+    if (idx.has(k)) { const i = idx.get(k); if (S.rows[i] !== line) { S.rows[i] = line; updated++; } continue; }
+    if (pend.has(pre)) { const i = pend.get(pre); S.rows[i] = line; idx.set(k, i); pend.delete(pre); updated++; continue; }   // montant final différent
+    idx.set(k, S.rows.length); S.rows.push(line); added++;
+  }
+  if (drop.size) { S.rows = S.rows.filter((_, i) => !drop.has(i)); removed = drop.size; }
+  S.rows.sort();
+  S.imported = new Date().toISOString();
+  return { added, updated, removed };
+}
+
+/* ---- agrégats par mois ---- */
+const SP_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const spMonthName = (m, short) => short ? `${SP_MON[+m.slice(5, 7) - 1]} ${m.slice(2, 4)}`
+  : new Date(m + "-01T00:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const spAddMonth = (m, k) => { const [y, mo] = m.split("-").map(Number), d = new Date(Date.UTC(y, mo - 1 + k, 1)); return d.toISOString().slice(0, 7); };
+const eur0 = v => moneyIn(v, "EUR", 0), eur2 = v => moneyIn(v, "EUR", 2);
+function spData() {
+  const tx = spTx(), hidden = new Set(spState().hidden);
+  const months = {};
+  const M = m => months[m] = months[m] || { spend: 0, cats: {}, n: 0, back: 0, flows: {} };
+  for (const t of tx) {
+    const o = M(t.m);
+    if (t.kind === "spend" && !hidden.has(t.cat)) { o.cats[t.cat] = (o.cats[t.cat] || 0) - t.eur; o.spend -= t.eur; if (t.eur < 0) o.n++; }
+    else if (t.kind === "in") o.back += t.eur;
+    else o.flows[t.cat] = (o.flows[t.cat] || 0) - t.eur;            // investi, épargné, catégories exclues…
+  }
+  const keys = Object.keys(months).sort();
+  const now = new Date().toISOString().slice(0, 7);
+  const list = [];
+  if (keys.length) for (let m = keys[0]; m <= (keys.at(-1) > now ? keys.at(-1) : now); m = spAddMonth(m, 1)) list.push(m);
+  for (const m of list) M(m);
+  return { tx, months, list, now };
+}
+function spBaseline(D, sel, n = 6) {                                   // moyenne des n mois précédents (mois avec des données)
+  const prev = D.list.filter(m => m < sel && D.months[m].spend > 0).slice(-n);
+  const avg = prev.length ? prev.reduce((s, m) => s + D.months[m].spend, 0) / prev.length : 0;
+  const cat = {};
+  for (const m of prev) for (const c in D.months[m].cats) cat[c] = (cat[c] || 0) + D.months[m].cats[c] / prev.length;
+  return { avg, cat, n: prev.length };
+}
+function spRecurring(D) {                                              // abonnements : même marchand, ~même montant, ≥3 des 4 derniers mois
+  const last = D.list.slice(-5), set = new Set(last), by = {};
+  for (const t of D.tx) {
+    if (t.kind !== "spend" || t.eur >= 0 || !set.has(t.m) || t.cat === "people" || t.cat === "taxes" || t.cat === "cash") continue;
+    (by[t.key] = by[t.key] || { name: t.s, cat: t.cat, amts: [], months: {} }).amts.push(-t.eur);
+    by[t.key].months[t.m] = (by[t.key].months[t.m] || 0) + 1;
+  }
+  const out = [];
+  for (const k in by) {
+    const b = by[k], ms = Object.keys(b.months);
+    if (ms.length < 3 || Math.max(...Object.values(b.months)) > 2) continue;
+    const s = [...b.amts].sort((x, y) => x - y), med = s[Math.floor(s.length / 2)];
+    if (s.at(-1) > med * 1.4 || s[0] < med * 0.6) continue;
+    const perMonth = b.amts.reduce((x, y) => x + y, 0) / ms.length;
+    out.push({ name: b.name, cat: b.cat, monthly: perMonth, last: s.at(-1) });
+  }
+  return out.sort((a, b) => b.monthly - a.monthly);
+}
+
+/* ---- rendu de la page ---- */
+function renderSpending() {
+  const host = $("#spPage"); if (!host) return;
+  const S = spState(), D = spData();
+  if (!S.rows.length) {
+    $("#spHero").innerHTML = `<div class="hv-label">Spending</div><div class="hv-val">—</div>
+      <div class="hv-chg"><span class="muted">Import a Revolut account statement (CSV) to see where your money goes.</span></div>`;
+    $("#spMeta").innerHTML = `<button class="btn primary" data-spimport>⬆ Import CSV</button>`;
+    ["#spChart", "#spStats", "#spCats", "#spSubs", "#spInsights", "#spPane"].forEach(s => { const n = $(s); if (n) n.innerHTML = ""; });
+    return;
+  }
+  let sel = VIEW.spMonth && D.months[VIEW.spMonth] ? VIEW.spMonth : D.list.at(-1);
+  VIEW.spMonth = sel;
+  const cur = D.months[sel], base = spBaseline(D, sel), prev = D.months[spAddMonth(sel, -1)];
+  const vsAvg = base.avg ? cur.spend / base.avg - 1 : null, vsPrev = prev && prev.spend ? cur.spend / prev.spend - 1 : null;
+  const isNow = sel === D.now, today = new Date(), dim = new Date(Date.UTC(+sel.slice(0, 4), +sel.slice(5, 7), 0)).getUTCDate();
+  const daysIn = isNow ? today.getUTCDate() : dim;
+  const proj = isNow && daysIn >= 3 ? cur.spend / daysIn * dim : null;
+  const tone = v => v == null ? "muted" : v > 0.005 ? "neg" : v < -0.005 ? "pos" : "muted";   // dépenser plus = rouge
+  const pctS = v => v == null ? "—" : (v > 0 ? "+" : "") + (v * 100).toFixed(0) + "%";
+
+  $("#spHero").innerHTML = `
+    <div class="hv-label">Spent in ${spMonthName(sel)}${isNow ? " · so far" : ""}</div>
+    <div class="hv-val">${eur0(cur.spend)}</div>
+    <div class="hv-chg num">
+      <span class="${tone(vsAvg)}">${pctS(vsAvg)}<span class="k">vs ${base.n}-month avg (${eur0(base.avg)})</span></span>
+      ${vsPrev != null ? `<span class="${tone(vsPrev)}">${pctS(vsPrev)}<span class="k">vs ${spMonthName(spAddMonth(sel, -1), true)}</span></span>` : ""}
+      ${proj ? `<span class="muted hv-note">on pace for ${eur0(proj)} (day ${daysIn} of ${dim})</span>` : ""}
+    </div>`;
+  const i = D.list.indexOf(sel);
+  $("#spMeta").innerHTML = `
+    <div class="sp-month">
+      <button class="btn icon" data-spmonth="${D.list[i - 1] || ""}" ${i > 0 ? "" : "disabled"} title="Previous month">‹</button>
+      <span class="lbl">${spMonthName(sel)}</span>
+      <button class="btn icon" data-spmonth="${D.list[i + 1] || ""}" ${i < D.list.length - 1 ? "" : "disabled"} title="Next month">›</button>
+    </div>
+    <div class="sp-actions"><button class="btn" data-sprules>⚙ Rules</button><button class="btn primary" data-spimport>⬆ Import CSV</button></div>`;
+
+  renderSpChart(D, sel, base);
+
+  /* indicateurs */
+  const last12 = D.list.filter(m => m <= sel).slice(-12);
+  const tot12 = last12.reduce((s, m) => s + D.months[m].spend, 0);
+  const spendTx = D.tx.filter(t => t.m === sel && t.kind === "spend" && !S.hidden.includes(t.cat) && t.eur < 0);
+  const big = spendTx.reduce((b, t) => (!b || t.eur < b.eur) ? t : b, null);
+  const invested = cur.flows.investing || 0, saved = cur.flows.savings || 0;
+  const cells = [
+    ["Per day", eur0(cur.spend / Math.max(1, daysIn)), `${daysIn} day${daysIn > 1 ? "s" : ""}${isNow ? " so far" : ""}`],
+    ["Transactions", String(cur.n), cur.n ? `avg ticket ${eur2(cur.spend / cur.n)}` : ""],
+    ["Paid back to you", `<span class="pos">${eur0(cur.back)}</span>`, `net spending ${eur0(cur.spend - cur.back)}`],
+    ["Invested", `<span class="${invested > 0 ? "" : "muted"}">${eur0(invested)}</span>`, saved ? `saved ${eur0(saved)}` : "not counted as spending"],
+    ["Last 12 months", eur0(tot12), `${eur0(tot12 / Math.max(1, last12.length))} / month`],
+    ["Biggest expense", big ? eur0(-big.eur) : "—", big ? escHtml(big.s) : ""],
+  ];
+  const st = $("#spStats"); st.style.setProperty("--n", cells.length);
+  st.innerHTML = cells.map(([l, v, s]) => `<div class="kpi"><div class="label">${l}</div><div class="val">${v}</div><div class="sub">${s}</div></div>`).join("");
+
+  /* catégories du mois (clic sur la pastille = exclure / réintégrer) */
+  const cats = Object.keys(SP_CATS).filter(c => SP_CATS[c].kind === "spend");
+  const rows = cats.map(c => ({ c, v: S.hidden.includes(c) ? (cur.flows[c] || 0) : (cur.cats[c] || 0), avg: base.cat[c] || 0, off: S.hidden.includes(c) }))
+    .filter(r => Math.abs(r.v) > 0.5 || r.avg > 0.5 || r.off).sort((a, b) => (a.off - b.off) || (b.v - a.v));
+  const maxV = Math.max(1, ...rows.map(r => r.v));
+  $("#spCats").innerHTML = `<div class="panel-head"><h2>Categories <span class="tag">${spMonthName(sel, true)}</span></h2><span class="muted num">vs avg</span></div>
+    ${rows.map(r => {
+      const d = r.avg > 1 ? r.v / r.avg - 1 : null;
+      return `<div class="sp-cat${r.off ? " off" : ""}">
+        <button class="sp-sw" data-sptoggle="${r.c}" style="--c:${SP_CATS[r.c].color}" title="${r.off ? "Count again as spending" : "Exclude from spending"}"></button>
+        <div class="sp-nm"><span>${SP_CATS[r.c].name}</span><i style="width:${Math.max(0, r.v / maxV * 100).toFixed(1)}%;background:${SP_CATS[r.c].color}"></i></div>
+        <span class="sp-amt num">${eur0(r.v)}</span>
+        <span class="sp-d num ${r.off ? "muted" : tone(d)}">${r.off ? "excluded" : pctS(d)}</span>
+      </div>`;
+    }).join("")}
+    <div class="sp-hint">Tap a colour square to exclude a category from spending (or count it again).</div>`;
+
+  /* abonnements détectés */
+  const rec = spRecurring(D);
+  const recM = rec.reduce((s, r) => s + r.monthly, 0);
+  $("#spSubs").innerHTML = `<div class="panel-head"><h2>Recurring <span class="tag">${eur0(recM)}/mo</span></h2><span class="muted num">${eur0(recM * 12)}/yr</span></div>
+    ${rec.length ? rec.slice(0, 10).map(r => `<div class="al-row"><span class="sw" style="background:${SP_CATS[r.cat].color}"></span>
+      <span class="nm"><b>${escHtml(r.name)}</b><small>${SP_CATS[r.cat].name}</small></span>
+      <span class="pc num">${eur2(r.last)}</span><span class="amt num">${eur0(r.monthly)}/mo</span></div>`).join("")
+      : `<div class="muted" style="font-size:12px">No recurring payment found in the last months.</div>`}`;
+
+  /* analyses automatiques */
+  const ins = [];
+  if (base.avg) ins.push(`${spMonthName(sel)}${isNow ? " so far" : ""}: <b>${eur0(cur.spend)}</b>, ${vsAvg >= 0 ? `<span class="neg">${pctS(vsAvg)}</span> above` : `<span class="pos">${pctS(-vsAvg).replace("+", "")}</span> below`} your ${base.n}-month average.`);
+  const deltas = cats.filter(c => !S.hidden.includes(c)).map(c => ({ c, d: (cur.cats[c] || 0) - (base.cat[c] || 0) })).sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+  if (deltas[0] && Math.abs(deltas[0].d) > 30) { const x = deltas[0]; ins.push(`Biggest change: <b>${SP_CATS[x.c].name}</b> ${x.d > 0 ? `<span class="neg">+${eur0(x.d)}</span>` : `<span class="pos">${eur0(x.d)}</span>`} vs usual (${eur0(cur.cats[x.c] || 0)} vs ${eur0(base.cat[x.c] || 0)} avg).`); }
+  const byM = {};
+  for (const t of spendTx) (byM[t.key] = byM[t.key] || { s: t.s, v: 0, n: 0 }), byM[t.key].v -= t.eur, byM[t.key].n++;
+  const topM = Object.values(byM).sort((a, b) => b.v - a.v)[0];
+  if (topM) ins.push(`Most spent at <b>${escHtml(topM.s)}</b>: ${eur0(topM.v)} over ${topM.n} payment${topM.n > 1 ? "s" : ""}.`);
+  const bigP = D.tx.filter(t => t.m === sel && t.cat === "bigtransfer");
+  for (const t of bigP.slice(0, 2)) ins.push(`Large transfer of <b>${eur0(-t.eur)}</b> (${escHtml(t.s)}) ${S.hidden.includes("bigtransfer") ? "left out of spending. Tap its colour square in Categories to count large transfers." : "counted as spending."}`);
+  if (invested > 0) ins.push(`<b>${eur0(invested)}</b> went to investments this month (Trade Republic, Revolut, crypto). Not counted as spending.`);
+  if (recM) ins.push(`Recurring payments: <b>${eur0(recM)}/month</b>, ${eur0(recM * 12)} a year.`);
+  // jours de la semaine, sur les 90 derniers jours
+  const cutoff = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10), wk = Array(7).fill(0);
+  for (const t of D.tx) if (t.day >= cutoff && t.kind === "spend" && !S.hidden.includes(t.cat) && t.cat !== "people" && t.cat !== "taxes") wk[(new Date(t.day + "T00:00:00Z").getUTCDay() + 6) % 7] -= t.eur;
+  const wkAvg = wk.map(v => v / 13), wkMax = Math.max(1, ...wkAvg), DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const hi = wkAvg.indexOf(Math.max(...wkAvg)), lo = wkAvg.indexOf(Math.min(...wkAvg));
+  $("#spInsights").innerHTML = `<div class="panel-head"><h2>Insights</h2></div>
+    <ul class="sp-ins">${ins.map(x => `<li>${x}</li>`).join("")}</ul>
+    <div class="sp-week-h">Average day, last 90 days <span class="muted">(excl. transfers & taxes)</span></div>
+    <div class="sp-week">${wkAvg.map((v, k) => `<div class="${k === hi ? "hi" : ""}" title="${DAYS[k]}: ${eur0(v)} on average"><i style="height:${(v / wkMax * 100).toFixed(1)}%"></i><span>${DAYS[k][0]}</span></div>`).join("")}</div>
+    <div class="sp-hint">Most on ${DAYS[hi]} (${eur0(wkAvg[hi])}), least on ${DAYS[lo]} (${eur0(wkAvg[lo])}).</div>`;
+
+  renderSpPane(D, sel);
+}
+
+/* graphique : barres mensuelles empilées par catégorie, moyenne en pointillés, clic = choisir le mois */
+function renderSpChart(D, sel, base) {
+  const host = $("#spChart"); if (!host) return;
+  const S = spState();
+  const W = Math.max(280, Math.round(host.clientWidth || 640)); SP.chartW = W;
+  const n = Math.min(D.list.length, W < 600 ? 7 : W < 1000 ? 10 : 13);
+  const end = Math.max(D.list.indexOf(sel) + 1, Math.min(D.list.length, D.list.indexOf(sel) + 1 + Math.floor(n / 3)));
+  const ms = D.list.slice(Math.max(0, end - n), end);
+  const H = W < 600 ? 220 : 280, AX = 60, TOP = 14, BOT = 26, pw = W - AX, ph = H - TOP - BOT;
+  const order = Object.keys(SP_CATS).filter(c => SP_CATS[c].kind === "spend" && !S.hidden.includes(c));
+  const hi = Math.max(1, ...ms.map(m => D.months[m].spend), base.avg) * 1.08;
+  const raw = hi / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag, step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+  const top = Math.ceil(hi / step) * step, Y = v => TOP + ph - v / top * ph;
+  const slot = pw / ms.length, bw = Math.min(54, slot * 0.62);
+  let svg = "";
+  for (let v = 0; v <= top + 1e-9; v += step) svg += `<line class="ch-grid" x1="0" x2="${pw}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/><text class="ch-axis" x="${pw + 8}" y="${(Y(v) + 4).toFixed(1)}">${eur0(v)}</text>`;
+  ms.forEach((m, k) => {
+    const o = D.months[m], x = k * slot + (slot - bw) / 2;
+    let y = TOP + ph;
+    const op = m === sel ? 1 : 0.42;
+    for (const c of order) {
+      const v = Math.max(0, o.cats[c] || 0); if (v < 0.01) continue;
+      const h = v / top * ph; y -= h;
+      svg += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h).toFixed(1)}" fill="${SP_CATS[c].color}" opacity="${op}"/>`;
+    }
+    if (m === sel) svg += `<rect class="sp-selbox" x="${(x - 3).toFixed(1)}" y="${TOP}" width="${(bw + 6).toFixed(1)}" height="${ph}"/>`;
+    svg += `<text class="ch-axis${m === sel ? " sel" : ""}" x="${(k * slot + slot / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${spMonthName(m, true)}</text>`;
+    svg += `<rect class="sp-hit" data-spmonth="${m}" x="${(k * slot).toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${H}" fill="transparent"/>`;
+  });
+  if (base.avg) svg += `<line class="sp-avg" x1="0" x2="${pw}" y1="${Y(base.avg).toFixed(1)}" y2="${Y(base.avg).toFixed(1)}"/>
+    <g class="ch-tag"><rect x="${pw + 1}" y="${(Y(base.avg) - 10).toFixed(1)}" width="${AX - 2}" height="20" rx="2" style="fill:#4a4e5a"/><text x="${pw + 6}" y="${(Y(base.avg) + 4).toFixed(1)}">avg</text></g>`;
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+    <line class="ch-frame" x1="${pw + 0.5}" x2="${pw + 0.5}" y1="0" y2="${H}"/><line class="ch-frame" x1="0" x2="${W}" y1="${TOP + ph + 0.5}" y2="${TOP + ph + 0.5}"/>${svg}</svg>
+    <div class="spark-tip hidden" id="spTip"></div>`;
+  const tip = $("#spTip"), s = host.firstElementChild;
+  s.addEventListener("pointermove", e => {
+    const hit = e.target.closest && e.target.closest(".sp-hit"); if (!hit) { tip.classList.add("hidden"); return; }
+    const m = hit.dataset.spmonth, o = D.months[m];
+    const tops = Object.entries(o.cats).filter(([, v]) => v > 0.5).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    tip.innerHTML = `<b class="num">${spMonthName(m)} · ${eur0(o.spend)}</b>${tops.map(([c, v]) => `<span>${SP_CATS[c].name} ${eur0(v)}</span>`).join("")}`;
+    const r = s.getBoundingClientRect();
+    tip.style.left = Math.min(r.width - 170, Math.max(0, e.clientX - r.left + 12)) + "px";
+    tip.classList.remove("hidden");
+  });
+  s.addEventListener("pointerleave", () => tip.classList.add("hidden"));
+}
+
+/* onglets du bas : transactions du mois, marchands, flux d'argent */
+function renderSpPane(D, sel) {
+  const pane = $("#spPane"); if (!pane) return;
+  const S = spState(), tab = VIEW.spTab || "tx";
+  $$("#spTabs [data-sptab]").forEach(b => b.classList.toggle("active", b.dataset.sptab === tab));
+  const catOpts = cur => Object.keys(SP_CATS).map(c => `<option value="${c}"${c === cur ? " selected" : ""}>${SP_CATS[c].name}${SP_CATS[c].kind === "spend" ? "" : " (not spending)"}</option>`).join("");
+  if (tab === "tx") {
+    const f = VIEW.spFilter || "spend", q = spNorm(VIEW.spQuery || "");
+    const list = D.tx.filter(t => t.m === sel)
+      .filter(t => f === "all" ? true : f === "spend" ? (t.kind === "spend" && !S.hidden.includes(t.cat)) : !(t.kind === "spend" && !S.hidden.includes(t.cat)))
+      .filter(t => !q || t.key.includes(q) || spNorm(SP_CATS[t.cat].name).includes(q))
+      .sort((a, b) => a.d < b.d ? 1 : -1);
+    const total = list.reduce((s, t) => s + t.eur, 0);
+    pane.innerHTML = `<div class="panel-head sp-tools">
+        <div class="seg seg-mini" id="spFilter">${[["spend", "Spending"], ["other", "Not counted"], ["all", "All"]].map(([k, l]) => `<button data-spfilter="${k}" class="${k === f ? "active" : ""}">${l}</button>`).join("")}</div>
+        <input class="sp-q" id="spQuery" placeholder="Search merchant or category" value="${escHtml(VIEW.spQuery || "")}">
+        <span class="muted num">${list.length} · ${eur2(total)}</span>
+      </div>
+      <div class="table-scroll"><table class="tbl sp-tbl sp-txtbl">
+        <thead><tr><th class="no-sort">Date</th><th class="no-sort l">Merchant</th><th class="no-sort l">Category</th><th class="no-sort">Amount</th></tr></thead>
+        <tbody>${list.slice(0, 400).map(t => {
+          const counted = t.kind === "spend" && !S.hidden.includes(t.cat);
+          return `<tr class="${counted ? "" : "dim"}">
+            <td class="num">${new Date(t.day + "T00:00:00Z").toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}</td>
+            <td class="l"><div class="sp-m">${escHtml(t.s)}${t.st === "P" ? ` <span class="mini-tag">pending</span>` : ""}</div><div class="sp-t">${t.t}</div></td>
+            <td class="l"><span class="sp-dot" style="background:${SP_CATS[t.cat].color}"></span><select class="sp-sel" data-spkey="${escHtml(t.key)}" title="Applies to every transaction with this label">${catOpts(t.cat)}</select></td>
+            <td class="num ${t.eur > 0 ? "pos" : ""}">${t.eur > 0 ? "+" : ""}${eur2(t.eur)}</td></tr>`;
+        }).join("") || `<tr><td colspan="4" class="empty">Nothing here for ${spMonthName(sel)}.</td></tr>`}</tbody></table></div>`;
+  } else if (tab === "merchants") {
+    const span = VIEW.spSpan || "month", ms = new Set(span === "month" ? [sel] : D.list.filter(m => m <= sel).slice(-12));
+    const by = {};
+    for (const t of D.tx) {
+      if (!ms.has(t.m) || t.kind !== "spend" || S.hidden.includes(t.cat)) continue;
+      const b = by[t.key] = by[t.key] || { s: t.s, cat: t.cat, v: 0, n: 0 };
+      b.v -= t.eur; if (t.eur < 0) b.n++;
+    }
+    const rows = Object.values(by).filter(b => b.v > 0.005).sort((a, b) => b.v - a.v).slice(0, 40);
+    const tot = rows.reduce((s, b) => s + b.v, 0) || 1;
+    pane.innerHTML = `<div class="panel-head sp-tools"><div class="seg seg-mini">${[["month", spMonthName(sel, true)], ["year", "12 months"]].map(([k, l]) => `<button data-spspan="${k}" class="${k === span ? "active" : ""}">${l}</button>`).join("")}</div>
+        <span class="muted">Top merchants by amount spent</span></div>
+      <div class="table-scroll"><table class="tbl sp-tbl"><thead><tr><th class="no-sort">#</th><th class="no-sort l">Merchant</th><th class="no-sort l">Category</th><th class="no-sort">Payments</th><th class="no-sort">Average</th><th class="no-sort">Total</th><th class="no-sort">Share</th></tr></thead>
+      <tbody>${rows.map((b, k) => `<tr><td class="num">${k + 1}</td><td class="l"><div class="sp-m">${escHtml(b.s)}</div></td>
+        <td class="l"><span class="sp-dot" style="background:${SP_CATS[b.cat].color}"></span>${SP_CATS[b.cat].name}</td>
+        <td class="num">${b.n}</td><td class="num muted">${eur2(b.v / Math.max(1, b.n))}</td><td class="num">${eur0(b.v)}</td><td class="num muted">${(b.v / tot * 100).toFixed(1)}%</td></tr>`).join("")}</tbody></table></div>`;
+  } else {
+    const ms = D.list.filter(m => m <= sel).slice(-12);
+    const lines = [["Spent", m => D.months[m].spend], ["Paid back to you", m => D.months[m].back],
+      ...["investing", "savings", "own", "loan"].map(c => [SP_CATS[c].name, m => D.months[m].flows[c] || 0]),
+      ...S.hidden.map(c => [`${SP_CATS[c].name} (excluded)`, m => D.months[m].flows[c] || 0])];
+    pane.innerHTML = `<div class="panel-head sp-tools"><span class="muted">Where the money went, month by month. Positive = money out. Only "Spent" counts as spending.</span></div>
+      <div class="table-scroll"><table class="tbl sp-tbl"><thead><tr><th class="no-sort">Flow</th>${ms.map(m => `<th class="no-sort${m === sel ? " sel" : ""}">${spMonthName(m, true)}</th>`).join("")}<th class="no-sort">12 months</th></tr></thead>
+      <tbody>${lines.map(([l, fn]) => { const v = ms.map(fn), s = v.reduce((a, b) => a + b, 0); return Math.abs(s) < 0.5 ? "" :
+        `<tr><td>${l}</td>${v.map((x, k) => `<td class="num${ms[k] === sel ? " sel" : ""}${Math.abs(x) < 0.5 ? " muted" : ""}">${Math.abs(x) < 0.5 ? "—" : eur0(x)}</td>`).join("")}<td class="num"><b>${eur0(s)}</b></td></tr>`; }).join("")}</tbody></table></div>`;
+  }
+}
+
+function spRulesModal() {
+  const S = spState();
+  const m = el("div", "modal");
+  const rules = Object.entries(S.rules).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  m.innerHTML = `<h3>Spending rules <button class="x">&times;</button></h3>
+    <div class="field full"><label>Your name, as it appears on transfers</label><input id="sp_me" value="${escHtml(S.me.join(", "))}" placeholder="First Last">
+      <div class="hint">Transfers from or to an account in your name count as own transfers, not spending. Several names: separate with commas.</div></div>
+    <div class="settings-row"><div class="info"><div class="t">Your category corrections</div>
+      <div class="d">Set from the category menu in Transactions. Each applies to every transaction with that label.</div></div></div>
+    <div class="sp-rules">${rules.length ? rules.map(([k, c]) => `<div class="sp-rule"><span>${escHtml(k)}</span><b>${SP_CATS[c] ? SP_CATS[c].name : c}</b><button class="cash-del" data-sprdel="${escHtml(k)}" title="Remove">${ICON.trash}</button></div>`).join("") : `<div class="muted" style="font-size:12px">None yet.</div>`}</div>
+    <div class="modal-actions"><button class="btn" id="sp_cancel">Close</button><button class="btn primary" id="sp_ok">Save</button></div>`;
+  const back = openModal(m), close = () => back.remove();
+  m.querySelector(".x").onclick = close; $("#sp_cancel", m).onclick = close;
+  m.addEventListener("click", e => {
+    const d = e.target.closest("[data-sprdel]"); if (!d) return;
+    delete S.rules[d.dataset.sprdel]; d.closest(".sp-rule").remove(); saveState(); renderSpending();
+  });
+  $("#sp_ok", m).onclick = () => {
+    S.me = $("#sp_me", m).value.split(",").map(x => x.trim()).filter(Boolean);
+    saveState(); renderSpending(); close(); toast("Spending rules saved");
+  };
+}
+const escHtml = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+/* ---- pages Wealth / Spending ---- */
+function setPage(p) {
+  if (p !== "spending") p = "wealth";
+  VIEW.page = p;
+  try { localStorage.setItem("wealth_page", p); } catch (e) {}
+  if (location.hash !== "#" + p) history.replaceState(null, "", "#" + p);
+  document.body.classList.toggle("page-spending", p === "spending");
+  $$("#pageNav [data-page]").forEach(b => b.classList.toggle("active", b.dataset.page === p));
+  $$(".page").forEach(x => x.classList.toggle("active", x.dataset.page === p));
+  if (p === "spending") renderSpending(); else renderSparkline();
+}
+function wireSpending() {
+  $$("#pageNav [data-page]").forEach(b => b.onclick = () => setPage(b.dataset.page));
+  window.addEventListener("hashchange", () => setPage(location.hash.slice(1)));
+  const file = $("#spFile");
+  file.onchange = () => {
+    const f = file.files && file.files[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const res = spImportCSV(r.result);
+        saveState(); renderSpending();
+        toast(`Imported ${res.added} new transaction${res.added === 1 ? "" : "s"}${res.updated ? `, ${res.updated} updated` : ""}${res.removed ? `, ${res.removed} cancelled removed` : ""}`);
+      } catch (e) { toast("Import failed: " + e.message, true); }
+      file.value = "";
+    };
+    r.readAsText(f);
+  };
+  const page = $("#spPage");
+  page.addEventListener("click", e => {
+    const g = s => e.target.closest(s);
+    let n;
+    if ((n = g("[data-spimport]"))) return file.click();
+    if ((n = g("[data-sprules]"))) return spRulesModal();
+    if ((n = g("[data-spmonth]")) && n.dataset.spmonth) { VIEW.spMonth = n.dataset.spmonth; return renderSpending(); }
+    if ((n = g("[data-sptoggle]"))) {
+      const S = spState(), c = n.dataset.sptoggle;
+      S.hidden = S.hidden.includes(c) ? S.hidden.filter(x => x !== c) : [...S.hidden, c];
+      saveState(); return renderSpending();
+    }
+    if ((n = g("[data-sptab]"))) { VIEW.spTab = n.dataset.sptab; return renderSpPane(spData(), VIEW.spMonth); }
+    if ((n = g("[data-spfilter]"))) { VIEW.spFilter = n.dataset.spfilter; return renderSpPane(spData(), VIEW.spMonth); }
+    if ((n = g("[data-spspan]"))) { VIEW.spSpan = n.dataset.spspan; return renderSpPane(spData(), VIEW.spMonth); }
+  });
+  page.addEventListener("change", e => {
+    const s = e.target.closest(".sp-sel"); if (!s) return;
+    const S = spState(), label = s.dataset.spkey;
+    S.rules[label] = s.value;
+    saveState(); renderSpending();
+    toast(`Every "${label}" transaction is now ${SP_CATS[s.value].name}`);
+  });
+  page.addEventListener("input", e => {
+    if (e.target.id !== "spQuery") return;
+    VIEW.spQuery = e.target.value;
+    clearTimeout(SP.qT); SP.qT = setTimeout(() => { renderSpPane(spData(), VIEW.spMonth); const q = $("#spQuery"); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }, 200);
+  });
+  const host = $("#spChart");
+  if (host && window.ResizeObserver) new ResizeObserver(() => {
+    const w = Math.round(host.clientWidth);
+    if (VIEW.page === "spending" && w && Math.abs(w - (SP.chartW || 0)) > 2) { const D = spData(); renderSpChart(D, VIEW.spMonth, spBaseline(D, VIEW.spMonth)); }
+  }).observe(host);
+  let start = location.hash.slice(1);
+  if (start !== "spending" && start !== "wealth") { try { start = localStorage.getItem("wealth_page") || "wealth"; } catch (e) { start = "wealth"; } }
+  setPage(start);
+}
+
 /* ============================ Trade modal ============================ */
 const ICON = {
   edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
@@ -1985,6 +2490,7 @@ function importData(file, done) {
       if (d.assetMeta) STATE.assetMeta = d.assetMeta;
       if (d.manualPrices) STATE.manualPrices = d.manualPrices;
       if (d.fxEURUSD) STATE.fxEURUSD = d.fxEURUSD;
+      if (d.spending) STATE.spending = d.spending;
       saveState(); render(); if (done) done(); toast(`Imported ${d.trades.length} trades`);
     } catch (e) { toast("Import failed: " + e.message, true); }
   };
@@ -2003,7 +2509,7 @@ function backupPayload() {   // full snapshot; token lives outside STATE so it i
   return { version: 1, exported: new Date().toISOString(), trades: STATE.trades, snapshots: STATE.snapshots,
     cash: STATE.cash, interest: STATE.interest, savings: STATE.savings, wallets: STATE.wallets, execRefs: STATE.execRefs, assetMeta: STATE.assetMeta, manualPrices: STATE.manualPrices,
     settings: { finnhubKey: STATE.settings.finnhubKey || "", multipliers: STATE.settings.multipliers || {} },
-    fxEURUSD: STATE.fxEURUSD };
+    fxEURUSD: STATE.fxEURUSD, spending: STATE.spending };
 }
 async function ghApi(method, path, body) { return ghApiIn(ghCfg().repo, method, path, body); }
 async function ghApiIn(repo, method, path, body) {   // same call, explicit repo (vault.json goes to the app repo)
@@ -2012,6 +2518,15 @@ async function ghApiIn(repo, method, path, body) {   // same call, explicit repo
     method, headers: { Authorization: `Bearer ${c.token}`, Accept: "application/vnd.github+json" },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 140)}`);
+  return r.json();
+}
+async function ghReadJSON(path, branch) {   // l'API ne renvoie pas le contenu des fichiers de plus de 1 Mo : on les lit alors en brut
+  const q = `contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`;
+  const d = await ghApi("GET", q);
+  if (d.content) return JSON.parse(b64dec(d.content));
+  const c = ghCfg();
+  const r = await fetch(`https://api.github.com/repos/${c.repo}/${q}`, { headers: { Authorization: `Bearer ${c.token}`, Accept: "application/vnd.github.raw" } });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 140)}`);
   return r.json();
 }
@@ -2087,8 +2602,7 @@ async function ghRestore() {
   if (!c.token || !c.repo) return toast("Set up GitHub backup first", true);
   const path = "data.json", branch = c.branch || "main";
   try {
-    const d = await ghApi("GET", `contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`);
-    const j = JSON.parse(b64dec(d.content));
+    const j = await ghReadJSON(path, branch);
     if (!Array.isArray(j.trades)) throw new Error("backup has no trades");
     STATE.trades = j.trades;
     if (Array.isArray(j.snapshots)) {   // le dépôt fait foi jusqu'à son dernier point (un point supprimé côté dépôt ne
@@ -2108,6 +2622,7 @@ async function ghRestore() {
     if (j.manualPrices) STATE.manualPrices = j.manualPrices;
     if (j.settings) { STATE.settings.finnhubKey = j.settings.finnhubKey || STATE.settings.finnhubKey; STATE.settings.multipliers = j.settings.multipliers || STATE.settings.multipliers; }
     if (j.fxEURUSD) STATE.fxEURUSD = j.fxEURUSD;
+    if (j.spending) STATE.spending = j.spending;
     D_EXPORT_STAMP = j.exported || null;
     const c2 = ghCfg(); c2.syncedExport = D_EXPORT_STAMP; setGhCfg(c2);
     const b = $("#syncBanner"); if (b) b.remove();
@@ -2316,11 +2831,12 @@ function wireHeader() {
     const wd = e.target.closest("[data-waldel]"); if (wd) return deleteWallet(+wd.dataset.waldel);
   });
   // onglets du bas : le dernier ouvert est mémorisé sur cet appareil
-  $$(".tab-bar [data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+  $$("#wealthTabs .tab-bar [data-tab]").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   let lastTab = null; try { lastTab = localStorage.getItem("wealth_tab"); } catch (e) {}
   setTab(lastTab || "positions");
   try { VIEW.chartMode = localStorage.getItem("wealth_chart") === "pnl" ? "pnl" : "value"; } catch (e) {}
   watchChartSize();
+  wireSpending();
 }
 
 let booted = false;
@@ -2339,6 +2855,7 @@ function boot() {
   STATE.wallets = STATE.wallets || [];
   STATE.liveWallets = STATE.liveWallets || {};
   STATE.execRefs = STATE.execRefs || {};
+  STATE.spending = STATE.spending || { rows: [], rules: {}, me: [], hidden: [] };
   saveLocal();   // migrations shouldn't trigger a backup on every load
   wireHeader();
   render();
@@ -2353,8 +2870,7 @@ function boot() {
 async function checkForNewerBackup() {
   try {
     const c = ghCfg();
-    const d = await ghApi("GET", `contents/data.json?ref=${encodeURIComponent(c.branch || "main")}`);
-    const j = JSON.parse(b64dec(d.content));
+    const j = await ghReadJSON("data.json", c.branch || "main");
     const remote = j.exported, seen = c.syncedExport;
     if (!remote || remote === seen) { REMOTE_STATE = "synced"; flushSnapshot(); return; }
     REMOTE_STATE = "newer";

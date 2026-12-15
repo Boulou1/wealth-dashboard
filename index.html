@@ -13,7 +13,7 @@
   <meta http-equiv="Expires" content="0">
   <title>Wealth</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232962ff'/><path d='M6 22l6-7 5 4 9-10' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-  <link rel="stylesheet" href="styles.css?v=50">
+  <link rel="stylesheet" href="styles.css?v=51">
 </head>
 <body>
 
@@ -37,6 +37,10 @@
         <span class="mark"><svg viewBox="0 0 32 32"><path d="M6 22l6-7 5 4 9-10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <span class="title">Wealth</span>
       </div>
+      <nav class="pages" id="pageNav" aria-label="Pages">
+        <button data-page="wealth" class="active">Wealth</button>
+        <button data-page="spending">Spending</button>
+      </nav>
       <div class="status-line" id="statusLine"><span class="dot"></span> Loading…</div>
       <div class="controls">
         <div class="seg" id="ccyToggle">
@@ -56,6 +60,7 @@
     <main class="wrap">
       <div id="printHead" class="print-only"></div>
 
+      <div class="page active" data-page="wealth">
       <div class="layout">
         <!-- valeur totale + courbe -->
         <section class="panel chart-panel" id="sparkPanel">
@@ -79,7 +84,7 @@
         </aside>
 
         <!-- détails en onglets -->
-        <section class="panel tabs-panel">
+        <section class="panel tabs-panel" id="wealthTabs">
           <div class="tab-bar" role="tablist">
             <button data-tab="positions" role="tab">Positions <span class="tab-n" data-n="positions"></span></button>
             <button data-tab="realized" role="tab">Realized P&amp;L <span class="tab-n" data-n="realized"></span></button>
@@ -129,6 +134,35 @@
           <div class="tab-pane" data-pane="wallets"><section id="walletsPanel"></section></div>
         </section>
       </div>
+      </div>
+
+      <!-- page Spending : relevés Revolut, données dans le dépôt privé uniquement -->
+      <div class="page" data-page="spending" id="spPage">
+      <div class="layout">
+        <section class="panel chart-panel">
+          <div class="chart-head">
+            <div id="spHero"></div>
+            <div id="spMeta"></div>
+          </div>
+          <div id="spChart"></div>
+        </section>
+        <section class="kpis" id="spStats"></section>
+        <aside class="side">
+          <section class="panel" id="spCats"></section>
+          <section class="panel" id="spInsights"></section>
+          <section class="panel" id="spSubs"></section>
+        </aside>
+        <section class="panel tabs-panel" id="spTabs">
+          <div class="tab-bar" role="tablist">
+            <button data-sptab="tx" role="tab" class="active">Transactions</button>
+            <button data-sptab="merchants" role="tab">Merchants</button>
+            <button data-sptab="flows" role="tab">Money flows</button>
+          </div>
+          <div class="sp-pane" id="spPane"></div>
+        </section>
+      </div>
+      <input type="file" id="spFile" accept=".csv,text/csv" hidden>
+      </div>
 
       <footer class="foot">
         Prices: crypto via CoinGecko · stocks via Finnhub · MEXC (tokenized) via proxy · FX via Frankfurter.
@@ -138,7 +172,7 @@
   </div>
 
   <script src="data.js"></script>
-  <script src="app.js?v=50"></script>
+  <script src="app.js?v=51"></script>
   <script>
     // inject header icons after app.js defines ICON
     window.addEventListener("DOMContentLoaded", () => {
