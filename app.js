@@ -447,13 +447,17 @@ function syncTradeCash(trade) {   // create/replace the cash movement linked to 
     });
   }
 }
+const MASK = "****";                       // mode « Hidden » : montants, quantités et prix de revient masqués, pourcentages visibles
+const priv = s => VIEW.hide ? MASK : s;
 function moneyIn(amount, ccy, dp = 2) {   // format an amount in a specific currency
+  if (VIEW.hide) return MASK;
   const neg = amount < 0;
   return (neg ? "-" : "") + ccySym(ccy) + Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
 }
 
 function money(usd, opts = {}) {
   if (usd == null || isNaN(usd)) return "—";
+  if (VIEW.hide) return MASK;
   const v = toCcy(usd);
   const neg = v < 0;
   const abs = Math.abs(v);
@@ -468,6 +472,7 @@ function fmtPrice(usd) {
   return SYM() + v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
 }
 function fmtQty(q) {
+  if (VIEW.hide) return MASK;
   const a = Math.abs(q);
   const dp = a >= 1000 ? 2 : a >= 1 ? 4 : 6;
   return q.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: dp });
@@ -1254,7 +1259,7 @@ function renderSparkline() {
   const step = nice((hi - lo) / Math.max(3, Math.min(8, Math.floor(ph / 52))));
   const yTicks = []; for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) yTicks.push(Math.abs(v) < step / 1e6 ? 0 : v);
   const X = t => (t - pts[0].t) / span * pw, Y = v => TOP + ph - (v - lo) / (hi - lo) * ph;
-  const fmtAx = v => (v < 0 ? "-" : "") + SYM() + (Math.abs(v) >= 1e6 ? (Math.abs(v) / 1e6).toFixed(2) + "M" : Math.round(Math.abs(v)).toLocaleString("en-US"));
+  const fmtAx = v => VIEW.hide ? MASK : (v < 0 ? "-" : "") + SYM() + (Math.abs(v) >= 1e6 ? (Math.abs(v) / 1e6).toFixed(2) + "M" : Math.round(Math.abs(v)).toLocaleString("en-US"));
   const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];   // « Sep », pas « Sept »
   const fmtDM = t => { const d = new Date(t); return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`; };
   const fmtD = t => `${fmtDM(t)} ${new Date(t).getUTCFullYear()}`;
@@ -1428,7 +1433,7 @@ function renderHoldings(P) {
     return `<tr>
       <td>${assetCell(o)}</td>
       <td class="num">${fmtQty(o.qty)}</td>
-      <td class="num muted">${fmtPrice(o.avg)}</td>
+      <td class="num muted">${priv(fmtPrice(o.avg))}</td>
       <td class="num"><span class="price-tag"><span class="pdot ${pdot}"></span>${fmtPrice(o.price)}${multTag}</span></td>
       <td class="num">${(o.status === "live" && o.changePct != null && o.day) ? `<span class="${cls(o.day)}">${money(o.day, { sign: true })}</span> <span class="muted" style="font-size:.72rem">${pct(o.changePct / 100)}</span>` : `<span class="muted">—</span>`}</td>
       <td class="num">${money(o.mv)}</td>
@@ -1468,8 +1473,8 @@ function renderClosed(P) {
     <tr>
       <td>${assetCell(c, c.stillOpen ? "trimmed" : "")}</td>
       <td class="num">${fmtQty(c.qty)}</td>
-      <td class="num muted">${fmtPrice(c.avgBuy)}</td>
-      <td class="num muted">${fmtPrice(c.avgSell)}</td>
+      <td class="num muted">${priv(fmtPrice(c.avgBuy))}</td>
+      <td class="num muted">${priv(fmtPrice(c.avgSell))}</td>
       <td class="num">${money(c.cost)}</td>
       <td class="num">${money(c.proceeds)}</td>
       <td class="num ${cls(c.realized)}">${money(c.realized, { sign: true })}</td>
@@ -1569,9 +1574,9 @@ function renderLog() {
       <td style="text-align:left"><span class="badge-side ${buy ? "buy" : "sell"}">${t.side}</span></td>
       <td style="text-align:left" class="muted">${t.venue}</td>
       <td class="num">${fmtQty(Math.abs(t.qty))}</td>
-      <td class="num">${t.price.toLocaleString("en-US", { maximumFractionDigits: 4 })} ${t.ccy}</td>
+      <td class="num">${priv(t.price.toLocaleString("en-US", { maximumFractionDigits: 4 }) + " " + t.ccy)}</td>
       <td class="num">${feeCell}</td>
-      <td class="num">$${Math.abs(t.totalUSD).toLocaleString("en-US", { maximumFractionDigits: 2 })}</td>
+      <td class="num">${priv("$" + Math.abs(t.totalUSD).toLocaleString("en-US", { maximumFractionDigits: 2 }))}</td>
       <td class="num">${execCell}</td>
       <td><div class="row-actions">
         <button title="Edit" data-edit="${i}">${ICON.edit}</button>
@@ -1633,6 +1638,7 @@ const SP_RULES = [
   [/amazon|\bfnac\b|darty|ikea|\bzara\b|uniqlo|h&m|sezane|sebago|printemps|galeries lafayette|bon marche|vinted|leboncoin|\bnike\b|adidas|lacoste|ralph lauren|celio|kiabi|primark|zalando|asos|etsy|aliexpress|temu|shein|outdoor|\bmango\b|truffaut|la procure/, "shopping"],
   [/card delivery fee|\bfrais\b/, "fees"],
 ];
+const SP_FLOW_CATS = new Set(["investing", "savings", "own", "neutral", "taxes"]);
 const spNorm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 const spRowKey = r => r.slice(0, 5).join("|");                       // date|type|produit|libellé|montant
 const spRowPrefix = r => r.slice(0, 4).join("|");                    // sans le montant : retrouve un paiement en attente
@@ -1661,7 +1667,10 @@ function spCat(t) {
       if (/revolut digital assets|exchanged to (xau|xag|xpt|xpd|btc|eth)/.test(key)) return "investing";
       return t.a > 0 ? "own" : "travel";                               // devises achetées pour un voyage
   }
-  for (const [re, cat] of SP_RULES) if (re.test(key)) return cat;
+  // virement de personne à personne ("To X", "Transfer from X"…) : seules les règles de flux s'appliquent, sinon un nom
+  // de famille (Barbier, Boulanger…) le classerait comme un marchand ; un prélèvement garde toutes les règles
+  const toPerson = (t.t === "Transfer" || t.t === "Topup") && /^(to|from|transfer to|transfer from|payment from) /.test(key);
+  for (const [re, cat] of SP_RULES) if ((!toPerson || SP_FLOW_CATS.has(cat)) && re.test(key)) return cat;
   if (spIsMe(t.s)) return "own";
   // virement à une personne : au-delà de 1 000 €, catégorie à part (exclue par défaut, souvent pas une dépense courante)
   if (t.t === "Transfer" || t.t === "Topup") return t.a < 0 ? (t.a <= -1000 ? "bigtransfer" : "people") : "reimburse";
@@ -1763,21 +1772,22 @@ function spBaseline(D, sel, n = 6) {                                   // moyenn
   for (const m of prev) for (const c in D.months[m].cats) cat[c] = (cat[c] || 0) + D.months[m].cats[c] / prev.length;
   return { avg, cat, n: prev.length };
 }
-function spRecurring(D) {                                              // abonnements : même marchand, ~même montant, ≥3 des 4 derniers mois
+function spRecurring(D) {   // abonnements : même marchand, même montant (à 5 % près), vu sur ≥3 des 5 derniers mois, ~1 fois par mois
   const last = D.list.slice(-5), set = new Set(last), by = {};
   for (const t of D.tx) {
-    if (t.kind !== "spend" || t.eur >= 0 || !set.has(t.m) || t.cat === "people" || t.cat === "taxes" || t.cat === "cash") continue;
-    (by[t.key] = by[t.key] || { name: t.s, cat: t.cat, amts: [], months: {} }).amts.push(-t.eur);
-    by[t.key].months[t.m] = (by[t.key].months[t.m] || 0) + 1;
+    if (t.kind !== "spend" || t.eur >= 0 || !set.has(t.m) || ["people", "bigtransfer", "taxes", "cash"].includes(t.cat)) continue;
+    const m = by[t.key] = by[t.key] || { name: t.s, cat: t.cat, groups: [] }, a = -t.eur;
+    let g = m.groups.find(x => Math.abs(x.amt - a) <= x.amt * 0.05);
+    if (!g) m.groups.push(g = { amt: a, months: {}, n: 0, lastD: "", last: a });
+    g.months[t.m] = 1; g.n++;
+    if (t.d >= g.lastD) { g.lastD = t.d; g.last = a; }
   }
   const out = [];
-  for (const k in by) {
-    const b = by[k], ms = Object.keys(b.months);
-    if (ms.length < 3 || Math.max(...Object.values(b.months)) > 2) continue;
-    const s = [...b.amts].sort((x, y) => x - y), med = s[Math.floor(s.length / 2)];
-    if (s.at(-1) > med * 1.4 || s[0] < med * 0.6) continue;
-    const perMonth = b.amts.reduce((x, y) => x + y, 0) / ms.length;
-    out.push({ name: b.name, cat: b.cat, monthly: perMonth, last: s.at(-1) });
+  for (const k in by) for (const g of by[k].groups) {
+    const nm = Object.keys(g.months).length;
+    if (nm < 3 || g.n > nm + 1) continue;                               // régulier, pas un achat fréquent au même prix
+    if (!g.months[last.at(-1)] && !g.months[last.at(-2)]) continue;     // encore actif : vu ce mois-ci ou le précédent
+    out.push({ name: by[k].name, cat: by[k].cat, monthly: g.last, last: g.last });
   }
   return out.sort((a, b) => b.monthly - a.monthly);
 }
@@ -1862,7 +1872,7 @@ function renderSpending() {
   $("#spSubs").innerHTML = `<div class="panel-head"><h2>Recurring <span class="tag">${eur0(recM)}/mo</span></h2><span class="muted num">${eur0(recM * 12)}/yr</span></div>
     ${rec.length ? rec.slice(0, 10).map(r => `<div class="al-row"><span class="sw" style="background:${SP_CATS[r.cat].color}"></span>
       <span class="nm"><b>${escHtml(r.name)}</b><small>${SP_CATS[r.cat].name}</small></span>
-      <span class="pc num">${eur2(r.last)}</span><span class="amt num">${eur0(r.monthly)}/mo</span></div>`).join("")
+      <span class="pc num"></span><span class="amt num">${eur2(r.monthly)}</span></div>`).join("")
       : `<div class="muted" style="font-size:12px">No recurring payment found in the last months.</div>`}`;
 
   /* analyses automatiques */
@@ -2109,6 +2119,8 @@ const ICON = {
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>`,
   refresh: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>`,
   gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1 2 2 0 1 1-4 0 1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0-1.1-2.7 2 2 0 1 1 0-4 1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5 2 2 0 1 1 4 0 1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1 2 2 0 1 1 0 4 1.6 1.6 0 0 0-1.5 1Z"/></svg>`,
+  eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+  eyeOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.5 6.6C3.6 8.5 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
   print: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M8 16h8v5H8z"/></svg>`,
 };
@@ -2652,6 +2664,10 @@ let ghTimer = null;
 function ghAutoBackup() {
   const c = ghCfg();
   if (!c.auto || !c.token || !c.repo) return;
+  if (REMOTE_STATE === "newer") {   // le dépôt a une version plus récente : pousser celle-ci l'effacerait
+    toast("A newer backup is on GitHub. Pull it first: this change is only saved on this device", true);
+    return;
+  }
   clearTimeout(ghTimer);
   ghTimer = setTimeout(() => ghBackup(true), 3000);   // debounce bursts of edits into one push
 }
@@ -2827,6 +2843,21 @@ function wireHeader() {
   };
   $("#settingsBtn").onclick = settingsModal;
   $("#lockBtn").onclick = () => { sessionStorage.removeItem("unlocked"); location.reload(); };
+  // « Hidden » : masque les montants par des étoiles (mémorisé sur cet appareil)
+  try { VIEW.hide = localStorage.getItem("wealth_hide") === "1"; } catch (e) {}
+  const hb = $("#hideBtn"), paintHide = () => {
+    document.body.classList.toggle("hide-on", !!VIEW.hide);
+    if (!hb) return;
+    hb.classList.toggle("on", !!VIEW.hide);
+    hb.title = VIEW.hide ? "Balances hidden. Click to show them" : "Hide balances";
+    hb.innerHTML = (VIEW.hide ? ICON.eyeOff : ICON.eye) + `<span class="lbl">${VIEW.hide ? "Hidden" : "Hide"}</span>`;
+  };
+  paintHide();
+  if (hb) hb.onclick = () => {
+    VIEW.hide = !VIEW.hide;
+    try { localStorage.setItem("wealth_hide", VIEW.hide ? "1" : "0"); } catch (e) {}
+    paintHide(); render();
+  };
   $$("#ccyToggle button").forEach(b => b.onclick = () => {
     VIEW.ccy = b.dataset.ccy; $$("#ccyToggle button").forEach(x => x.classList.toggle("active", x === b)); render();
   });

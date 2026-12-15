@@ -13,7 +13,7 @@
   <meta http-equiv="Expires" content="0">
   <title>Wealth</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232962ff'/><path d='M6 22l6-7 5 4 9-10' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/></svg>">
-  <link rel="stylesheet" href="styles.css?v=52">
+  <link rel="stylesheet" href="styles.css?v=53">
 </head>
 <body>
 
@@ -49,6 +49,7 @@
         </div>
         <span class="sep"></span>
         <button class="btn icon" id="refreshBtn" title="Refresh live prices"></button>
+        <button class="btn icon-lbl" id="hideBtn" title="Hide balances"></button>
         <button class="btn icon-lbl" id="syncBtn" title="Hard refresh — re-pull everything from GitHub"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/></svg><span class="lbl">Sync</span></button>
         <button class="btn icon-lbl hide-sm" id="printBtn" title="Print / Save as PDF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9V3h12v6"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M8 16h8v5H8z"/></svg><span class="lbl">PDF</span></button>
         <button class="btn icon" id="settingsBtn" title="Settings"></button>
@@ -172,7 +173,7 @@
   </div>
 
   <script src="data.js"></script>
-  <script src="app.js?v=52"></script>
+  <script src="app.js?v=53"></script>
   <script>
     // inject header icons after app.js defines ICON
     window.addEventListener("DOMContentLoaded", () => {

@@ -135,6 +135,7 @@ b { font-weight: 600; }
 .topbar .btn:not(.primary) { border-color: transparent; color: var(--muted); }
 .topbar .btn:not(.primary):hover { background: var(--surface-2); color: var(--text-hi); }
 .topbar .btn.primary { margin-left: 6px; }
+.topbar .btn.on:not(.primary) { color: var(--text-hi); background: var(--surface-hi); }
 
 /* ---------- Grille principale ---------- */
 .wrap { padding: 8px max(8px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
@@ -476,7 +477,7 @@ table.sp-tbl { min-width: 560px; }
   .brand { height: var(--topbar-h); }
   .status-line { order: 3; flex-basis: 100%; padding-left: 0; border-left: 0; height: auto; font-size: 10.5px; }
   .controls { gap: 2px; }
-  .controls .sep, .hide-sm { display: none; }
+  .controls .sep, .hide-sm, .brand .title { display: none; }
   .btn.icon-lbl { width: 32px; padding: 0; }
   .btn.icon-lbl .lbl { display: none; }
   .topbar .btn { height: 32px; }
