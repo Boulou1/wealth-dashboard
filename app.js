@@ -1939,6 +1939,18 @@ function renderSpChart(D, sel, base) {
   s.addEventListener("pointerleave", () => tip.classList.add("hidden"));
 }
 
+/* tri des transactions : date (récentes d'abord), montant (plus grosses dépenses d'abord), libellé ou catégorie (A → Z) */
+const SP_SORT_DIR = { date: -1, amt: -1, merchant: 1, cat: 1 };
+const SP_SORT_VAL = { date: t => t.d, amt: t => -t.eur, merchant: t => t.key, cat: t => SP_CATS[t.cat].name };
+function spSortFn() {
+  const { key, dir } = VIEW.spSort || { key: "date", dir: -1 }, v = SP_SORT_VAL[key] || SP_SORT_VAL.date;
+  return (a, b) => { const x = v(a), y = v(b); return ((x < y ? -1 : x > y ? 1 : 0) * dir) || (a.d < b.d ? 1 : a.d > b.d ? -1 : 0); };
+}
+function spSortHead(key, label, cls) {
+  const s = VIEW.spSort || { key: "date", dir: -1 }, on = s.key === key;
+  return `<th class="${cls}${on ? " sorted" : ""}" data-spsort="${key}" title="Sort by ${label.toLowerCase()}">${label} <span class="arr">${on ? (s.dir < 0 ? "▼" : "▲") : ""}</span></th>`;
+}
+
 /* onglets du bas : transactions du mois, marchands, flux d'argent */
 function renderSpPane(D, sel) {
   const pane = $("#spPane"); if (!pane) return;
@@ -1950,7 +1962,7 @@ function renderSpPane(D, sel) {
     const list = D.tx.filter(t => t.m === sel)
       .filter(t => f === "all" ? true : f === "spend" ? (t.kind === "spend" && !S.hidden.includes(t.cat)) : !(t.kind === "spend" && !S.hidden.includes(t.cat)))
       .filter(t => !q || t.key.includes(q) || spNorm(SP_CATS[t.cat].name).includes(q))
-      .sort((a, b) => a.d < b.d ? 1 : -1);
+      .sort(spSortFn());
     const total = list.reduce((s, t) => s + t.eur, 0);
     pane.innerHTML = `<div class="panel-head sp-tools">
         <div class="seg seg-mini" id="spFilter">${[["spend", "Spending"], ["other", "Not counted"], ["all", "All"]].map(([k, l]) => `<button data-spfilter="${k}" class="${k === f ? "active" : ""}">${l}</button>`).join("")}</div>
@@ -1958,7 +1970,7 @@ function renderSpPane(D, sel) {
         <span class="muted num">${list.length} · ${eur2(total)}</span>
       </div>
       <div class="table-scroll"><table class="tbl sp-tbl sp-txtbl">
-        <thead><tr><th class="no-sort">Date</th><th class="no-sort l">Merchant</th><th class="no-sort l">Category</th><th class="no-sort">Amount</th></tr></thead>
+        <thead><tr>${spSortHead("date", "Date", "")}${spSortHead("merchant", "Merchant", "l")}${spSortHead("cat", "Category", "l")}${spSortHead("amt", "Amount", "")}</tr></thead>
         <tbody>${list.slice(0, 400).map(t => {
           const counted = t.kind === "spend" && !S.hidden.includes(t.cat);
           return `<tr class="${counted ? "" : "dim"}">
@@ -2062,6 +2074,11 @@ function wireSpending() {
     if ((n = g("[data-sptab]"))) { VIEW.spTab = n.dataset.sptab; return renderSpPane(spData(), VIEW.spMonth); }
     if ((n = g("[data-spfilter]"))) { VIEW.spFilter = n.dataset.spfilter; return renderSpPane(spData(), VIEW.spMonth); }
     if ((n = g("[data-spspan]"))) { VIEW.spSpan = n.dataset.spspan; return renderSpPane(spData(), VIEW.spMonth); }
+    if ((n = g("[data-spsort]"))) {                                     // même colonne : sens inverse ; nouvelle colonne : sens naturel
+      const k = n.dataset.spsort, cur = VIEW.spSort || { key: "date", dir: -1 };
+      VIEW.spSort = cur.key === k ? { key: k, dir: -cur.dir } : { key: k, dir: SP_SORT_DIR[k] };
+      return renderSpPane(spData(), VIEW.spMonth);
+    }
   });
   page.addEventListener("change", e => {
     const s = e.target.closest(".sp-sel"); if (!s) return;

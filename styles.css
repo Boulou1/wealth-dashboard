@@ -448,6 +448,7 @@ body.page-spending .status-line { visibility: hidden; }
 .sp-q:focus { outline: none; border-color: var(--accent); }
 table.sp-tbl { min-width: 560px; }
 .sp-tbl tr.dim td { opacity: .5; }
+.sp-tbl th[data-spsort].sorted { color: var(--text-hi); }
 .sp-tbl th.sel, .sp-tbl td.sel { background: var(--surface-2); }
 .sp-m { font-weight: 500; color: var(--text-hi); max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
 .sp-t { font-size: 10.5px; color: var(--faint); }
