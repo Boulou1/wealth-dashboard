@@ -1841,6 +1841,22 @@ function spImportCSV(text) {
   S.rows.forEach((l, i) => { if (l.endsWith("|P")) pend.set(spRowPrefix(l.split("|")), i); });
   let added = 0, updated = 0, removed = 0;
   const drop = new Set();
+  // lignes reprises d'un relevé PDF : date sans heure (jour d'exécution, quelques jours après l'achat) ;
+  // la ligne CSV du même paiement les remplace au lieu de s'y ajouter
+  const pdf = [];
+  S.rows.forEach((l, i) => { const x = l.split("|"); if (x[0].length === 10) pdf.push({ i, day: Date.parse(x[0]), key: spNorm(x[3]), amt: +x[4], ccy: x[5], pending: x[6] === "P" }); });
+  const takePdf = (d, desc, ccy, amt) => {
+    const key = spNorm(desc), day = Date.parse(d.slice(0, 10));
+    let best = -1, score = Infinity;
+    pdf.forEach((x, j) => {
+      if (x.key !== key || x.ccy !== ccy) return;
+      const gap = (x.day - day) / 864e5, same = Math.abs(x.amt - amt) < 0.005;
+      if (gap < -1 || gap > 7 || !(same || (x.pending && Math.abs(gap) <= 1))) return;   // en attente : le montant final peut changer
+      const sc = Math.abs(gap) + (same ? 0 : 100);
+      if (sc < score) { score = sc; best = j; }
+    });
+    return best < 0 ? -1 : pdf.splice(best, 1)[0].i;
+  };
   for (const r of rows.slice(1)) {
     const d = (r[col("Started Date")] || "").trim(), type = r[col("Type")], state = r[col("State")];
     if (!d) continue;
@@ -1855,6 +1871,8 @@ function spImportCSV(text) {
     const k = pre + "|" + amt;
     if (idx.has(k)) { const i = idx.get(k); if (S.rows[i] !== line) { S.rows[i] = line; updated++; } continue; }
     if (pend.has(pre)) { const i = pend.get(pre); S.rows[i] = line; idx.set(k, i); pend.delete(pre); updated++; continue; }   // montant final différent
+    const j = takePdf(d, parts[3], r[col("Currency")] || "EUR", amt);
+    if (j >= 0) { S.rows[j] = line; idx.set(k, j); updated++; continue; }
     idx.set(k, S.rows.length); S.rows.push(line); added++;
   }
   if (drop.size) { S.rows = S.rows.filter((_, i) => !drop.has(i)); removed = drop.size; }
