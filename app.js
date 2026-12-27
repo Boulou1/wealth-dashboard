@@ -115,7 +115,24 @@ function cashBalances() {
   for (const e of (STATE.cash || [])) b[e.ccy] = (b[e.ccy] || 0) + e.amount;
   return b;
 }
-const totalCashUSD = () => { const b = cashBalances(); return Object.keys(b).reduce((s, c) => s + ccyToUSD(b[c], c), 0); };
+const ledgerCashUSD = () => { const b = cashBalances(); return Object.keys(b).reduce((s, c) => s + ccyToUSD(b[c], c), 0); };
+// compte courant : somme des lignes « Current » en EUR de la page Spending (historique complet depuis l'ouverture du compte),
+// donc à jour après chaque import. Paiements en attente déduits ; un virement en attente vers un placement reste compté
+// tant qu'il n'est pas exécuté. Compté seulement si STATE.spending.bank existe.
+function bankAccount() {
+  const S = STATE.spending, B = S && S.bank;
+  if (!B || !(S.rows || []).length) return null;
+  let eur = 0, day = "";
+  for (const t of spTx()) {
+    if (t.p !== "Current" || t.c !== "EUR") continue;
+    if (t.st === "P" && !(t.kind === "spend" && t.a < 0)) continue;
+    eur += t.a; if (t.day > day) day = t.day;
+  }
+  eur = Math.round(eur * 100) / 100;
+  return { name: B.name || "Current account", eur, usd: ccyToUSD(eur, "EUR"), day };
+}
+const bankUSD = () => { const b = bankAccount(); return b ? b.usd : 0; };
+const totalCashUSD = () => ledgerCashUSD() + bankUSD();
 
 /* ---- On-chain wallets (live). Hyperliquid: public API, CORS-open, no key needed. ---- */
 const HL_STABLE = /^(USDC|USDT0?|USDE|USDH|FEUSD|USDXL)$/i;
@@ -1162,7 +1179,7 @@ function renderCash(P) {
   const box = $("#cashPanel");
   if (!box) return;
   const bal = cashBalances();
-  const totUSD = totalCashUSD();
+  const totUSD = totalCashUSD(), BA = bankAccount();
   const chips = CCYS.map(c => `<div class="cash-chip${Math.abs(bal[c]) > 0.005 ? "" : " zero"}">
       <span class="cc">${c}</span><span class="cv num ${bal[c] < -0.005 ? "neg" : ""}">${moneyIn(bal[c], c, 2)}</span></div>`).join("");
   const tx = [...(STATE.cash || [])].map((e, i) => ({ e, i }))
@@ -1188,6 +1205,7 @@ function renderCash(P) {
       </div>
     </div>
     <div class="cash-bals">${chips}</div>
+    ${BA ? `<div class="cash-bank"><span><b>${escHtml(BA.name)}</b><small>From your Spending lines, up to ${BA.day}. Updates with each import.</small></span><span class="num">${moneyIn(BA.eur, "EUR", 2)}</span></div>` : ""}
     <div class="cash-list">${txHtml}</div>`;
 
   $("#cashDeposit", box).onclick = () => cashModal("deposit");
@@ -1210,6 +1228,7 @@ function renderAllocation(P) {
   const nStk = P.open.filter(o => o.cls === "stock").length, nCry = P.open.filter(o => o.cls === "crypto").length;
   const bal = cashBalances();
   const ccyStr = CCYS.filter(c => Math.abs(bal[c]) > 0.005).map(c => moneyIn(bal[c], c, 0)).join(" · ");
+  const BA = bankAccount(), cashSub = [ccyStr, BA ? `${moneyIn(BA.eur, "EUR", 0)} current account` : ""].filter(Boolean).join(" · ");
   const pl = v => `<span class="${cls(v)}">${money(v, { sign: true })}</span>`;
   const nSav = (STATE.savings || []).length;
   const segs = [
@@ -1217,7 +1236,7 @@ function renderAllocation(P) {
     { nm: "Crypto", v: cry, color: "var(--crypto)", sub: `${nCry} position${nCry === 1 ? "" : "s"} · ${pl(P.byClass.crypto.upl)}` },
     { nm: "Savings", v: sav, color: "var(--savings)", sub: `${nSav} account${nSav === 1 ? "" : "s"} · <span class="pos">+${money(ST.interest)}</span> interest` },
     { nm: "Wallets", v: wal, color: "var(--wallet)", sub: WT.hasPnl ? `${WT.count} wallet${WT.count === 1 ? "" : "s"} · ${pl(WT.pnl)}` : `${WT.count} wallet${WT.count === 1 ? "" : "s"}` },
-    { nm: "Cash", v: cash, color: "var(--cash)", sub: ccyStr || "—" },
+    { nm: "Cash", v: cash, color: "var(--cash)", sub: cashSub || "—" },
   ].filter(s => s.v > 0.5);
   const w = v => (v / tot * 100).toFixed(1) + "%";
   box.innerHTML = `

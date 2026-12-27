@@ -615,3 +615,5 @@ table.sp-tbl { min-width: 560px; }
   a { text-decoration: none; color: var(--text); }
   footer.foot { margin-top: 14px; font-size: .62rem; }
 }
+.cash-bank{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.cash-bank small{display:block;color:var(--muted);font-size:.75rem;margin-top:2px}
